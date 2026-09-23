@@ -126,18 +126,24 @@ class RunService:
         return get_run_stats_detailed_with_comments(run_id, requirements)
 
     @staticmethod
-    def get_run_source(run_id: int) -> str:
+    def get_run_source(run_id: int, origin: str | None = None) -> str:
         """
         Get source URL for a run.
 
         Args:
             run_id: The ID of the test run
+            origin: Bublik's ``scheme://host`` as the client sees it, to make
+                the URL of a run stored in S3 absolute (else BUBLIK_FQDN is used)
 
         Returns:
             Source URL string
         """
+        # bublik.core.log imports the result and issue services, which import
+        # the history service, which imports this module through the reports.
+        from bublik.core.log.s3_logs import browser_url  # noqa: PLC0415
+
         run = RunService.get_run(run_id)
-        return get_sources(run)
+        return browser_url(get_sources(run), origin)
 
     @staticmethod
     def get_run_compromised(run_id: int) -> bool:
