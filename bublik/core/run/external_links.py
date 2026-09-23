@@ -104,11 +104,14 @@ def get_trc_brief(result):
     Returns result source link to trc-brief.
     """
 
+    # bublik.core.log imports bublik.core.run.stats, which imports this module.
+    from bublik.core.log.s3_logs import browser_url  # noqa: PLC0415
+
     try:
         run_source_link = get_sources(result)
         if not run_source_link:
             return None
-        return os.path.join(run_source_link, 'trc-brief.html')
+        return browser_url(os.path.join(run_source_link, 'trc-brief.html'))
     except Exception:
         # TODO: Should be writen to a runtime debug logger
         return None
