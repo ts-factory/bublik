@@ -6,9 +6,10 @@ from __future__ import annotations
 from datetime import datetime
 from functools import wraps
 import logging
+import os
 import re
 from typing import TYPE_CHECKING
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 
 from bs4 import BeautifulSoup
 
@@ -21,12 +22,13 @@ from bublik.core.exceptions import (
     get_safe_error_message,
 )
 from bublik.core.importruns.source.storage import (
+    local_storage_for_url,
     s3_storage_for_url,
     unsupported_source_error,
     url_scheme,
 )
 from bublik.core.importruns.utils import indicate_collision, runtime
-from bublik.core.logs_storage import is_s3_url
+from bublik.core.logs_storage import is_local_url, is_s3_url
 from bublik.core.shortcuts import build_absolute_uri
 from bublik.core.url import fetch_url
 from bublik.core.utils import create_event, get_import_job_task
@@ -221,15 +223,55 @@ class S3PrefixTraverser:
         yield from self.__find_runs(self.url)
 
 
+class LocalDirectoryTraverser:
+    """Discovers runs under a ``file://`` directory of a local logs base.
+
+    A directory holding ``meta_data.json`` is a run; otherwise every
+    sub-directory is searched, as the other traversers do.
+    """
+
+    def __init__(self, url, job_id, project_id=None):
+        self.url = url
+        self.storage = local_storage_for_url(url, project_id)
+        self.job_task_execution = get_import_job_task(job_id)
+
+    def __find_runs(self, url, path):
+        if os.path.isfile(os.path.join(path, 'trc_compromised.js')):
+            raise RunCompromisedError
+
+        if os.path.isfile(os.path.join(path, 'meta_data.json')):
+            yield url, None
+            return
+
+        for entry in sorted(os.scandir(path), key=lambda entry: entry.name):
+            if not entry.is_dir(follow_symlinks=False) or entry.name.startswith('.'):
+                continue
+            # The URL is extended as it was given, not made anew from the
+            # path: the import matches it against the logs base URI as a
+            # string, and the two may spell the same directory differently.
+            url_next = f'{url}{quote(entry.name, safe=":")}/'
+            try:
+                yield from self.__find_runs(url_next, entry.path)
+            except Exception as e:
+                yield url_next, e
+
+    @with_run_events
+    def find_runs(self):
+        url = self.url if self.url.endswith('/') else self.url + '/'
+        yield from self.__find_runs(url, self.storage.path_of(self.url))
+
+
 def traverser_for(url: str, job_id: int, project_name: str | None = None):
     """The traverser discovering the runs under ``url``, chosen by scheme."""
     if url_scheme(url) in ('http', 'https'):
         return HTTPDirectoryTraverser(url, job_id)
-    if is_s3_url(url):
+    if is_s3_url(url) or is_local_url(url):
         project_id = (
             Project.objects.get(name=project_name).id if project_name is not None else None
         )
-        return S3PrefixTraverser(url, job_id, project_id)
+        if is_s3_url(url):
+            return S3PrefixTraverser(url, job_id, project_id)
+        return LocalDirectoryTraverser(url, job_id, project_id)
     raise unsupported_source_error(url)
 
 

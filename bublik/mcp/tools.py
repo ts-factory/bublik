@@ -389,8 +389,8 @@ async def get_log_urls(result_id: int, page: int | None = None) -> dict:
         urls = LogService.get_json_log_urls(result_id, page, request_origin=None)
         data = LogJsonResponseSerializer(urls).data
         return {
-            # Without an origin the service keeps the s3:// URLs of runs
-            # Bublik serves itself, which no client can open.
+            # Without an origin the service keeps the s3:// and file:// URLs of
+            # runs Bublik serves itself, which no client can open.
             'url': browser_url(data['url']),
             'attachments_url': browser_url(data['attachments_url']),
             'html_url': LogService.get_html_log_url(result_id),
