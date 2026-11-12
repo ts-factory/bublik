@@ -39,3 +39,7 @@ class AnalyticsChartsResponseSerializer(serializers.Serializer):
     top_events_path = serializers.CharField(allow_blank=True)
     top_paths = AnalyticsPathCountSerializer(many=True)
     top_events = AnalyticsEventNameCountSerializer(many=True)
+
+
+class AnalyticsCollectResponseSerializer(serializers.Serializer):
+    received = serializers.IntegerField(min_value=0)
