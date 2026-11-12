@@ -19,8 +19,10 @@ from bublik.analytics.serializers import (
 )
 from bublik.core.analytics.services import AnalyticsService
 from bublik.core.auth import auth_required
+from bublik.interfaces.api_v2.analytics.schemas import analytics_viewset_schema
 from bublik.interfaces.api_v2.analytics.serializers import (
     AnalyticsChartsResponseSerializer,
+    AnalyticsCollectResponseSerializer,
     AnalyticsFacetsResponseSerializer,
     AnalyticsOverviewResponseSerializer,
 )
@@ -40,6 +42,7 @@ class AnalyticsCollectThrottle(SimpleRateThrottle):
         }
 
 
+@analytics_viewset_schema
 class AnalyticsViewSet(ListModelMixin, GenericViewSet):
     serializer_class = AnalyticsEventSerializer
     filter_backends: typing.ClassVar[list] = []
@@ -57,12 +60,11 @@ class AnalyticsViewSet(ListModelMixin, GenericViewSet):
         serializer.is_valid(raise_exception=True)
         validated_data = typing.cast('dict[str, typing.Any]', serializer.validated_data)
 
-        result = {'received': AnalyticsService.collect_events(validated_data['events'])}
-
-        return Response(
-            data=result,
-            status=status.HTTP_202_ACCEPTED,
+        received = AnalyticsService.collect_events(validated_data['events'])
+        response_serializer = AnalyticsCollectResponseSerializer(
+            instance={'received': received},
         )
+        return Response(response_serializer.data, status=status.HTTP_202_ACCEPTED)
 
     @auth_required(as_admin=True)
     @action(detail=False, methods=['get'])
