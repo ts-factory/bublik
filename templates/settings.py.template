@@ -66,6 +66,11 @@ ANALYTICS_DB_PATH = '${ANALYTICS_DB_PATH}'
 # AI chat configuration
 AI_CHAT_ENABLED = '${AI_CHAT_ENABLED}'.lower() in ('1', 'true', 'yes')
 
+# The write and admin tools of the AI chat and of the MCP server. Without
+# them the chat or the server is left with the read tools alone.
+AI_CHAT_WRITE_TOOLS_ENABLED = '${AI_CHAT_WRITE_TOOLS_ENABLED}'.lower() in ('1', 'true', 'yes')
+MCP_WRITE_TOOLS_ENABLED = '${MCP_WRITE_TOOLS_ENABLED}'.lower() in ('1', 'true', 'yes')
+
 ALLOWED_HOSTS = ['*']
 
 # For debug panel. Note, that you might need

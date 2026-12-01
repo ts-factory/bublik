@@ -80,6 +80,9 @@ export BUBLIK_BIND_MCP="${BIND_HOST}:${MCP_PORT}"
 
 # AI chat
 export AI_CHAT_ENABLED="false"
+# The write and admin tools of the AI chat and of the MCP server
+export AI_CHAT_WRITE_TOOLS_ENABLED="true"
+export MCP_WRITE_TOOLS_ENABLED="true"
 export AI_CHAT_FILE_MAX_SIZE="20971520"
 # FQDN used to build absolute Bublik URLs in the AI assistant's system prompt
 export BUBLIK_FQDN=""

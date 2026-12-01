@@ -126,6 +126,7 @@ async def _run_chat(request: Request) -> Response:  # noqa: PLR0911 - endpoint v
             config_fingerprint(raw_config),
             admin=is_admin(user),
             actions=await sync_to_async(actions_permitted_somewhere)(MCP_ACTIONS, user),
+            writes=getattr(settings, 'AI_CHAT_WRITE_TOOLS_ENABLED', True),
         )
     except ValueError as exc:
         return JSONResponse({'detail': str(exc)}, status_code=422)
