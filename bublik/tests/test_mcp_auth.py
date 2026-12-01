@@ -158,6 +158,22 @@ class McpAnonymousAccessTest(McpAuthTestCase):
         names = self.run_session(self._token_for(self.admin, 'admin'), body)
         assert set(tools.MCP_WRITE_TOOL_NAMES) <= names
 
+    @override_settings(MCP_WRITE_TOOLS_ENABLED=False)
+    def test_a_server_kept_to_the_reads_has_no_other_tool_for_an_admin(self):
+        async def body(client):
+            names = {tool.name for tool in await client.list_tools()}
+            result = await client.call_tool(
+                'delete_project',
+                {'project_id': 1},
+                raise_on_error=False,
+            )
+            return names, result
+
+        names, result = self.run_session(self._token_for(self.admin, 'admin'), body)
+        assert names == {tool.__name__ for tool in tools.MCP_TOOLS}
+        assert result.is_error
+        assert 'Unknown tool' in str(result.content)
+
 
 @override_settings(CACHES={'default': _DUMMY, 'run': _LOCMEM, 'project': _LOCMEM})
 class McpBadCredentialTest(McpAuthTestCase):

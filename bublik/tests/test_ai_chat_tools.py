@@ -47,6 +47,11 @@ class ChatToolsTest(SimpleTestCase):
 
         assert set(tools.MCP_ADMIN_TOOL_NAMES) <= names
 
+    def test_without_writes_an_administrator_gets_the_reads_alone(self):
+        names = _names(chat_tools(admin=True, actions=tools.MCP_ACTIONS, writes=False))
+
+        assert names == _names(tools.MCP_TOOLS) | {'generate_file'}
+
     def test_wrapped_tools_keep_their_schema_signature(self):
         by_name = {tool.__name__: tool for tool in chat_tools(admin=True)}
         assert by_name['set_run_compromised'].__doc__ == tools.set_run_compromised.__doc__
@@ -123,6 +128,15 @@ class SystemInstructionsTest(SimpleTestCase):
 
         assert 'Editing Configs' in text
         assert 'edit_config' in text
+
+    @override_settings(BUBLIK_FQDN='')
+    def test_without_writes_no_write_or_admin_tool_is_named(self):
+        text = build_system_instructions(admin=True, actions=tools.MCP_ACTIONS, writes=False)
+
+        hidden = [*tools.MCP_WRITE_TOOL_NAMES, *tools.MCP_ADMIN_TOOL_NAMES]
+        assert [name for name in hidden if f'`{name}`' in text] == []
+        assert 'Making Changes' not in text
+        assert 'get_run_issues' in text
 
     @override_settings(BUBLIK_FQDN='https://bublik.example', URL_PREFIX='')
     def test_the_guides_follow_the_url_patterns(self):
