@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2016-2023 OKTET Labs Ltd. All rights reserved.
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from datetime import timezone as dt_timezone
 from functools import lru_cache
 
@@ -144,9 +144,10 @@ def period_to_str(period):
     return f'{to_str(period[0])}{settings.PERIOD_DELIMITER}{to_str(period[1])}'
 
 
-def parse_period(string):
+def _parse_period_timestamps(string):
     """
-    This is an inverse function to 'period_to_str()'.
+    Split a 'period_to_str()' string into (start, finish) POSIX timestamps.
+    A missing bound is returned as None.
     """
 
     def to_timestamp(ds):
@@ -154,10 +155,28 @@ def parse_period(string):
             return None
         return float(ds.replace(settings.TIMESTAMP_DELIMITER, '.'))
 
-    def to_datetime(ts_str):
-        ts = to_timestamp(ts_str)
-        if ts is None:
-            return None
-        return datetime.fromtimestamp(ts)
+    return tuple(map(to_timestamp, string.split(settings.PERIOD_DELIMITER)))
 
-    return tuple(map(to_datetime, string.split(settings.PERIOD_DELIMITER)))
+
+def parse_period(string):
+    """
+    This is an inverse function to 'period_to_str()'.
+    """
+    return tuple(
+        datetime.fromtimestamp(ts) if ts is not None else None
+        for ts in _parse_period_timestamps(string)
+    )
+
+
+def get_period_duration(string):
+    """
+    Get the duration of a 'period_to_str()' string,
+    or None if the period is not finished.
+
+    Computed from raw timestamps, so it is not affected by DST shifts
+    of the naive datetimes returned by 'parse_period()'.
+    """
+    start, finish = _parse_period_timestamps(string)
+    if start is None or finish is None:
+        return None
+    return timedelta(seconds=finish - start)
