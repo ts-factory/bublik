@@ -231,6 +231,11 @@
                         "const": "abnormal",
                         "title": "Abnormal",
                         "description": "Number of iterations that terminated abnormally"
+                    },
+                    {
+                        "const": "duration",
+                        "title": "Duration",
+                        "description": "Time spent on the package or test"
                     }
                 ]
             },
