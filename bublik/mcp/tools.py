@@ -2239,6 +2239,10 @@ def register_tools(mcp: FastMCP) -> None:
     """
     for tool in MCP_TOOLS:
         mcp.tool(_refusing_in_plain_text(tool))
+    if not getattr(settings, 'MCP_WRITE_TOOLS_ENABLED', True):
+        # The deployment keeps the server to the reads: the write and admin
+        # tools do not exist on it, whoever calls.
+        return
     for tool in MCP_WRITE_TOOLS:
         mcp.tool(_refusing_in_plain_text(tool), tags={'write'})
     for tool in MCP_ADMIN_TOOLS:

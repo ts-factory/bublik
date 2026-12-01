@@ -133,16 +133,23 @@ COMPACTION_PROMPT = (
 )
 
 
-def build_system_instructions(admin: bool = False, actions=frozenset()) -> str:
+def build_system_instructions(
+    admin: bool = False,
+    actions=frozenset(),
+    writes: bool = True,
+) -> str:
     """The system prompt, extended with URL patterns when the FQDN is known.
 
     It names only the tools the session gets (see ``chat_tools``): ``admin``
     adds the guide for the admin tools, and ``actions``, the ones the user
     may perform in at least one project, the guides for the tools they open.
+    Without ``writes`` it has the guides for the reads alone.
     """
+    if not writes:
+        admin, actions = False, frozenset()
     guides = (
         DOCS_GUIDE
-        + WRITE_GUIDE
+        + (WRITE_GUIDE if writes else '')
         + (TEST_COMMENTS_GUIDE if MANAGE_TEST_COMMENTS in actions else '')
         + ISSUES_GUIDE
         + (TRIAGE_GUIDE if MANAGE_ISSUES in actions else '')

@@ -65,6 +65,9 @@ ANALYTICS_DB_PATH="${ANALYTICS_DB_PATH}"
 
 # AI chat
 AI_CHAT_ENABLED="${AI_CHAT_ENABLED}"
+# Anything but "true" leaves the AI chat or the MCP server with the read tools alone
+AI_CHAT_WRITE_TOOLS_ENABLED="${AI_CHAT_WRITE_TOOLS_ENABLED}"
+MCP_WRITE_TOOLS_ENABLED="${MCP_WRITE_TOOLS_ENABLED}"
 AI_CHAT_FILE_MAX_SIZE="${AI_CHAT_FILE_MAX_SIZE}"
 # FQDN used to build absolute Bublik URLs in the AI assistant's system prompt
 BUBLIK_FQDN="${BUBLIK_FQDN}"

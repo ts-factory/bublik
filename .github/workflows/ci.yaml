@@ -94,6 +94,8 @@ jobs:
           ANALYTICS_ENABLED: 'false'
           ANALYTICS_DB_PATH: /tmp/analytics.db
           AI_CHAT_ENABLED: 'false'
+          AI_CHAT_WRITE_TOOLS_ENABLED: 'true'
+          MCP_WRITE_TOOLS_ENABLED: 'true'
           AI_CHAT_FILE_STORAGE_BACKEND: local
           AI_CHAT_FILE_STORAGE_DIR: /tmp/ai-chat-files
           MANAGEMENT_COMMANDS_LOG: /tmp/bublik-management-commands
