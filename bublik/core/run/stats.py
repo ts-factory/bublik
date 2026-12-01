@@ -26,6 +26,7 @@ from bublik.core.cache import RunCache
 from bublik.core.classification import build_rule_result_info, suppressed_subquery
 from bublik.core.config.services import ConfigServices
 from bublik.core.datetime_formatting import (
+    get_period_duration,
     period_to_str,
 )
 from bublik.core.logging import get_task_or_server_logger
@@ -254,6 +255,7 @@ def _run_stats_data_to_result(stats_data):
         test_id=stats_data['test_id'],
         test_name=stats_data['test_name'],
         period=stats_data['period'],
+        duration=get_period_duration(stats_data['period']),
         path=stats_data['path'],
         objective=stats_data['objective'],
         children=[_run_stats_data_to_result(child) for child in stats_data.get('children', [])],
