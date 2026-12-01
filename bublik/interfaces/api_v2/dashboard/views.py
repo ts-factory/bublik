@@ -10,7 +10,6 @@ from django.views.decorators.cache import never_cache
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.exceptions import APIException, ValidationError
-from rest_framework.mixins import RetrieveModelMixin
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
 
@@ -33,7 +32,7 @@ __all__ = [
 ]
 
 
-class DashboardViewSet(RetrieveModelMixin, GenericViewSet):
+class DashboardViewSet(GenericViewSet):
     available_column_modes: typing.ClassVar[dict] = {
         'one_day_one_column': {'days': 1, 'columns': 1},
         'one_day_two_columns': {'days': 1, 'columns': 2},
