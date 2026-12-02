@@ -95,6 +95,7 @@ class RunStatsResult:
     children: list[RunStatsResult]
     stats: RunStatsValues
     comments: list[RunStatsComment]
+    duration: timedelta | None = None
 
 
 @dataclass

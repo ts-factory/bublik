@@ -161,6 +161,13 @@ class RunStatsNodeSerializer(serializers.Serializer):
     test_id = serializers.IntegerField()
     test_name = serializers.CharField()
     period = serializers.CharField()
+    duration = serializers.DurationField(
+        allow_null=True,
+        help_text=(
+            'Time from the start of the first to the finish of the last iteration '
+            'grouped into this node; null if not finished'
+        ),
+    )
     path = serializers.ListField(child=serializers.CharField())
     objective = serializers.CharField(allow_blank=True)
     children = serializers.ListField(
@@ -399,6 +406,7 @@ def serialize_run_stats_result(stats: RunStatsResult | None):
         'test_id': stats.test_id,
         'test_name': stats.test_name,
         'period': stats.period,
+        'duration': stats.duration,
         'path': stats.path,
         'objective': stats.objective,
         'children': [serialize_run_stats_result(child) for child in stats.children],
