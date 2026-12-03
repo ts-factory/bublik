@@ -321,6 +321,13 @@ def add_obtained_result(iteration_result, result, verdicts=None, err=None):
         )
 
 
+def clear_obtained_result(iteration_result):
+    MetaResult.objects.filter(
+        result=iteration_result,
+        meta__type__in=['result', 'verdict', 'err'],
+    ).delete()
+
+
 def add_expected_result(
     iteration_result,
     result,
