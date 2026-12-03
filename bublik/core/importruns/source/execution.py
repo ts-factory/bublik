@@ -23,6 +23,7 @@ from bublik.core.run.objects import (
     add_tags,
     add_test,
     clear_obtained_result,
+    clear_prologues_counts,
     clear_run_count,
     del_blank_iteration_results,
     set_prologues_counts,
@@ -115,6 +116,10 @@ def handle_iteration(
             'expected_items_prologue',
             tests_nums_prologues[plan_id],
         )
+    else:
+        # An earlier import of a run that is still going may have seen the
+        # prologue unfinished and counted the tests it would skip.
+        clear_prologues_counts(iteration_result, 'expected_items_prologue')
 
     obtained_result = obtained['result']
 
