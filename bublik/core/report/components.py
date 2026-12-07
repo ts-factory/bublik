@@ -184,56 +184,63 @@ class ReportArgsValsLevel:
         # arguments
         series_config = test_config.get('overlay_by', None)
         if series_config and test_config['chart_view']:
-            series_label = self.content[0]['content'][0]['chart']['series_label']
-            series_val = self.content[0]['content'][0]['chart']['data'][0]['series']
-            if all(
-                len(rec_block['chart']['data']) == 1
-                and rec_block['chart']['data'][0]['series'] == series_val
-                for meas_block in self.content
-                for rec_block in meas_block['content']
-            ):
-                # remove all series labels from the data
+            self.move_series_args_to_args_vals(series_config, common_args)
+
+    def move_series_args_to_args_vals(self, series_config, common_args):
+        """
+        Move the series arguments alongside the other arguments of the block if they have
+        the same values across all its results and are not present in the common arguments.
+        """
+        series_label = self.content[0]['content'][0]['chart']['series_label']
+        series_val = self.content[0]['content'][0]['chart']['data'][0]['series']
+        if not all(
+            len(rec_block['chart']['data']) == 1
+            and rec_block['chart']['data'][0]['series'] == series_val
+            for meas_block in self.content
+            for rec_block in meas_block['content']
+        ):
+            return
+
+        # remove all series labels from the data
+        for meas_block in self.content:
+            for rec_block in meas_block['content']:
+                rec_block['chart'].pop('series_label')
+                rec_block['chart']['data'][0].pop('series')
+                if 'table' in rec_block:
+                    rec_block['table']['data'][0].pop('series')
+                    rec_block['table']['labels'].pop('series')
+
+        # get a dictionary of series arguments and their values
+        series_args = []
+        for series_arg_label in series_label.split(','):
+            for series_arg_config in series_config:
+                if 'arg_label' in series_arg_config:
+                    if series_arg_label == series_arg_config['arg_label']:
+                        series_args.append(series_arg_config['arg'])
+                elif series_arg_label == series_arg_config['arg']:
+                    series_args.append(series_arg_config['arg'])
+        series_args_vals = dict(zip(series_args, series_val.split(',')))
+
+        # if the series argument is not common, add it to the list of arguments
+        # and their values, as well as to the IDs and labels of the current level and
+        # all sublevels
+        for series_arg, series_val in series_args_vals.items():
+            if series_arg not in common_args:
+                series_param = f'{series_arg}: {series_val}'
+                arg_val_id = '|'.join([self.id, series_param.replace(' ', '')])
                 for meas_block in self.content:
+                    meas_id = arg_val_id + meas_block['id'][len(self.id) :]
                     for rec_block in meas_block['content']:
-                        rec_block['chart'].pop('series_label')
-                        rec_block['chart']['data'][0].pop('series')
-                        if 'table' in rec_block:
-                            rec_block['table']['data'][0].pop('series')
-                            rec_block['table']['labels'].pop('series')
+                        rec_block['id'] = meas_id + rec_block['id'][len(meas_block['id']) :]
+                    meas_block['id'] = meas_id
 
-                # get a dictionary of series arguments and their values
-                series_args = []
-                for series_arg_label in series_label.split(','):
-                    for series_arg_config in series_config:
-                        if 'arg_label' in series_arg_config:
-                            if series_arg_label == series_arg_config['arg_label']:
-                                series_args.append(series_arg_config['arg'])
-                        elif series_arg_label == series_arg_config['arg']:
-                            series_args.append(series_arg_config['arg'])
-                series_args_vals = dict(zip(series_args, series_val.split(',')))
-
-                # if the series argument is not common, add it to the list of arguments
-                # and their values, as well as to the IDs and labels of the current level and
-                # all sublevels
-                for series_arg, series_val in series_args_vals.items():
-                    if series_arg not in common_args:
-                        series_param = f'{series_arg}: {series_val}'
-                        arg_val_id = '|'.join([self.id, series_param.replace(' ', '')])
-                        for meas_block in self.content:
-                            meas_id = arg_val_id + meas_block['id'][len(self.id) :]
-                            for rec_block in meas_block['content']:
-                                rec_block['id'] = (
-                                    meas_id + rec_block['id'][len(meas_block['id']) :]
-                                )
-                            meas_block['id'] = meas_id
-
-                        self.args_vals.update(
-                            {
-                                series_arg: parse_number(series_val),
-                            },
-                        )
-                        self.id = arg_val_id
-                        self.label = f'{self.label} | {series_param}'
+                self.args_vals.update(
+                    {
+                        series_arg: parse_number(series_val),
+                    },
+                )
+                self.id = arg_val_id
+                self.label = f'{self.label} | {series_param}'
 
 
 class ReportTestLevel:
