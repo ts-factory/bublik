@@ -24,7 +24,7 @@ class ReportPoint:
     them by the value of the passed attribute.
     """
 
-    def __init__(self, mmr, common_args, report_config):
+    def __init__(self, mmr, common_args, axis_y_meas_positions, report_config):
         """
         Build the point object based on the measurement result
         according to report config.
@@ -45,6 +45,7 @@ class ReportPoint:
         # get measurements level data
         self.measurement = mmr.measurement
         self.measurement_key = mmr.measurement_group_key
+        self.axis_y_position = axis_y_meas_positions[self.test_name][mmr.measurement_id]
 
         # get x-axis data
         self.axis_x_arg = self.test_config['axis_x']['arg']
@@ -162,10 +163,13 @@ class ReportArgsValsLevel:
         self.id = '_'.join([test_lvl_id, self.label.replace(' ', '')])
         self.content = []
 
-        # create measurement records
+        # create measurement records in the order of the axis y config
         records = []
         points_by_measurements = unordered_group_by(arg_val_points, 'measurement_key')
-        for _measurement_key, points in points_by_measurements.items():
+        for points in sorted(
+            points_by_measurements.values(),
+            key=lambda points: points[0].axis_y_position,
+        ):
             records.append(
                 ReportRecordBuilder(
                     next(iter(points)).measurement,
