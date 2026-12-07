@@ -50,73 +50,82 @@ def get_common_args(mmrs_test_ids):
     )
 
 
-def _measurement_meta_ids(meta_name, meta_type, meta_values, mmrs_test_meas_ids):
+def _measurement_meta_positions(meta_name, meta_type, meta_values, mmrs_test_meas_ids):
     """
-    Return the set of measurement ids, limited to mmrs_test_meas_ids, that have
-    a meta name/type with a value from meta_values.
+    Return ids of measurements, limited to mmrs_test_meas_ids, that have
+    a meta name/type with a value from meta_values, mapped to the position
+    of that value in meta_values.
     """
-    return set(
-        Measurement.objects.filter(
+    return {
+        meas_id: meta_values.index(meta_value)
+        for meas_id, meta_value in Measurement.objects.filter(
             id__in=mmrs_test_meas_ids,
             metas__name=meta_name,
             metas__type=meta_type,
             metas__value__in=meta_values,
-        ).values_list('id', flat=True),
-    )
+        ).values_list('id', 'metas__value')
+    }
 
 
 def filter_by_axis_y(mmrs_test, axis_y):
     """
     Filter passed measurement result queryset by axis y value from config.
-    Returns a plain list of ids.
+    Returns a plain list of ids and a dict mapping each matching measurement id
+    to its position in the config: the index of the first axis y item it matches,
+    followed by the positions of its values in the lists of that item.
     """
     if not axis_y:
-        return []
+        return [], {}
 
     mmrs_test_meas_ids = set(mmrs_test.values_list('measurement_id', flat=True).distinct())
     if not mmrs_test_meas_ids:
-        return []
+        return [], {}
 
-    axis_y_meas_ids = set()
+    axis_y_meas_positions = {}
 
-    for measurement in axis_y:
-        measurement_ids = []
+    for axis_y_index, measurement in enumerate(axis_y):
+        params_positions = []
 
-        # filter by tool
-        if 'tool' in measurement:
-            tools = measurement.pop('tool')
-            measurement_ids.append(
-                _measurement_meta_ids('tool', 'tool', tools, mmrs_test_meas_ids)
-            )
-
-        # filter by keys
-        if 'keys' in measurement:
-            keys_vals = measurement.pop('keys')
-            keys_ids = set()
-            for key_name, key_vals in keys_vals.items():
-                keys_ids |= _measurement_meta_ids(
-                    key_name,
-                    'measurement_key',
-                    key_vals,
-                    mmrs_test_meas_ids,
+        for param, param_values in measurement.items():
+            # filter by keys
+            if param == 'keys':
+                keys_positions = {}
+                for key_name, key_vals in param_values.items():
+                    for meas_id, position in _measurement_meta_positions(
+                        key_name,
+                        'measurement_key',
+                        key_vals,
+                        mmrs_test_meas_ids,
+                    ).items():
+                        keys_positions.setdefault(meas_id, position)
+                params_positions.append(keys_positions)
+            # filter by tool or measurement subjects (type, name, aggr)
+            else:
+                params_positions.append(
+                    _measurement_meta_positions(
+                        param,
+                        'tool' if param == 'tool' else 'measurement_subject',
+                        param_values,
+                        mmrs_test_meas_ids,
+                    ),
                 )
-            measurement_ids.append(keys_ids)
 
-        # filter by measurement subjects (type, name, aggr)
-        for ms, ms_values in measurement.items():
-            measurement_ids.append(
-                _measurement_meta_ids(ms, 'measurement_subject', ms_values, mmrs_test_meas_ids),
-            )
+        if params_positions:
+            for meas_id in set.intersection(*map(set, params_positions)):
+                axis_y_meas_positions.setdefault(
+                    meas_id,
+                    (axis_y_index, *(positions[meas_id] for positions in params_positions)),
+                )
 
-        if measurement_ids:
-            axis_y_meas_ids |= set.intersection(*measurement_ids)
-
-    if not axis_y_meas_ids:
-        return []
+    if not axis_y_meas_positions:
+        return [], {}
 
     return list(
-        mmrs_test.filter(measurement_id__in=axis_y_meas_ids).values_list('id', flat=True),
-    )
+        mmrs_test.filter(measurement_id__in=axis_y_meas_positions.keys()).values_list(
+            'id',
+            flat=True,
+        ),
+    ), axis_y_meas_positions
 
 
 def filter_by_not_show_args(mmrs_test, not_show_args):
@@ -285,6 +294,7 @@ class ReportService:
 
         # Process tests in config
         common_args = {}
+        axis_y_meas_positions = {}
         report_q = Q()
 
         for test_name, test_config in report_config['tests'].items():
@@ -296,7 +306,10 @@ class ReportService:
 
             # Filter by axis_y
             axis_y = test_config['axis_y']
-            mmrs_test_ids = filter_by_axis_y(mmrs_test, axis_y)
+            mmrs_test_ids, axis_y_meas_positions[test_name] = filter_by_axis_y(
+                mmrs_test,
+                axis_y,
+            )
             if not mmrs_test_ids:
                 msg = (
                     f'{test_name} test: no results after filtering by axis_y value. '
@@ -337,7 +350,9 @@ class ReportService:
 
         for mmr in mmrs_report:
             try:
-                points.append(ReportPoint(mmr, common_args, report_config))
+                points.append(
+                    ReportPoint(mmr, common_args, axis_y_meas_positions, report_config),
+                )
             except ValueError as ve:
                 test_name = mmr.result.iteration.test.name
                 common_test_args = common_args[test_name]
