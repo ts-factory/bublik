@@ -24,9 +24,9 @@ fi
 python_bin="$(command -v "${ENV_PYTHON}")" \
   || fail "ENV_PYTHON is \"${ENV_PYTHON}\", which is not found:" \
           "install it or specify an installed interpreter"
-"${python_bin}" -c 'import sys; sys.exit(sys.version_info < (3, 10))' \
+"${python_bin}" -c 'import sys; sys.exit(sys.version_info < (3, 11))' \
   || fail "ENV_PYTHON is \"${ENV_PYTHON}\"" \
-          "($("${python_bin}" --version 2>&1)), expected Python 3.10 or newer"
+          "($("${python_bin}" --version 2>&1)), expected Python 3.11 or newer"
 
 ENV_BACKUP="${ENV_DIR}.backup"
 

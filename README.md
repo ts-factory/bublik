@@ -15,8 +15,8 @@ Full documentation is available [here](https://ts-factory.github.io/bublik-relea
 
 ## Requirements
 
-- Debian 12 or 13, or Ubuntu 22.04 or 24.04
-- Python 3.10 or 3.11 or 3.12 or 3.13
+- Debian 12 or 13, or Ubuntu 24.04
+- Python 3.11 or 3.12 or 3.13
 
 ## Installation
 1. Clone [Bublik backend](https://github.com/ts-factory/bublik.git):
