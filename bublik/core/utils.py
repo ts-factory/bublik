@@ -233,7 +233,8 @@ def create_event(facility, severity, msg, job_task_execution):
 
 
 def create_import_job(init_url):
-    from bublik.data.models import ImportJob
+    # Job models are not loaded yet when bublik.data.models imports this module
+    from bublik.data.models import ImportJob  # noqa: PLC0415
 
     return ImportJob.objects.create(
         name=ImportJob.NameChoices.IMPORTRUNS,
@@ -243,7 +244,12 @@ def create_import_job(init_url):
 
 
 def get_import_job_task(job_id, task_id=None, run_source_url=None):
-    from bublik.data.models import JobTaskExecution, JobTaskExecutionResult, TaskExecution
+    # Job models are not loaded yet when bublik.data.models imports this module
+    from bublik.data.models import (  # noqa: PLC0415
+        JobTaskExecution,
+        JobTaskExecutionResult,
+        TaskExecution,
+    )
 
     if task_id is None:
         return JobTaskExecution.objects.get_or_create(
