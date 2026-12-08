@@ -232,6 +232,14 @@ def set_prologues_counts(iteration, count_name, count_value):
     )
 
 
+def clear_prologues_counts(iteration, count_name):
+    MetaResult.objects.filter(
+        result=iteration,
+        meta__name=count_name,
+        meta__type='count',
+    ).delete()
+
+
 @MeasureTime('clearing run count')
 def clear_run_count(run, count_name):
     clear_meta_result(m_data={'name': count_name, 'type': 'count'}, mr_data={'result': run})
@@ -319,6 +327,13 @@ def add_obtained_result(iteration_result, result, verdicts=None, err=None):
             m_data={'type': 'err', 'value': err},
             mr_data={'result': iteration_result},
         )
+
+
+def clear_obtained_result(iteration_result):
+    MetaResult.objects.filter(
+        result=iteration_result,
+        meta__type__in=['result', 'verdict', 'err'],
+    ).delete()
 
 
 def add_expected_result(

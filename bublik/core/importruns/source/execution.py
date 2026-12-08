@@ -22,6 +22,8 @@ from bublik.core.run.objects import (
     add_requirements,
     add_tags,
     add_test,
+    clear_obtained_result,
+    clear_prologues_counts,
     clear_run_count,
     del_blank_iteration_results,
     set_prologues_counts,
@@ -114,15 +116,25 @@ def handle_iteration(
             'expected_items_prologue',
             tests_nums_prologues[plan_id],
         )
+    else:
+        # An earlier import of a run that is still going may have seen the
+        # prologue unfinished and counted the tests it would skip.
+        clear_prologues_counts(iteration_result, 'expected_items_prologue')
 
     obtained_result = obtained['result']
 
-    add_obtained_result(
-        iteration_result,
-        obtained_result['status'],
-        obtained_result.get('verdicts'),
-        data['err'],
-    )
+    with transaction.atomic():
+        # Clear the obtained result before adding it: a run that is still
+        # going may be imported again as it grows, and an item imported as
+        # INCOMPLETE must not keep that result, its verdicts or its error
+        # next to the ones of the later import.
+        clear_obtained_result(iteration_result)
+        add_obtained_result(
+            iteration_result,
+            obtained_result['status'],
+            obtained_result.get('verdicts'),
+            data['err'],
+        )
 
     with transaction.atomic():
         # Clear iteration result expectations before adding them, as the fix
