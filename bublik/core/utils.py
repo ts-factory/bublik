@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 from django.conf import settings
 
-from bublik.core.logging import get_task_or_server_logger
+from bublik.core.logging import COMPRESSED_LOG_SUFFIX, get_task_or_server_logger
 from bublik.data.models import EventLog
 
 
@@ -106,19 +106,29 @@ def empty_to_none(data, fields):
     return data
 
 
-def search_files_in_sub_dirs(basedir, filename):
+def search_files_in_sub_dirs(basedir, *filenames):
+    """
+    Yield the paths to the files with the passed names, at most one per directory:
+    the one whose name comes first.
+    """
     for dirpath, _dirs, files in os.walk(basedir):
-        if filename in files:
-            yield os.path.join(dirpath, filename)
+        for filename in filenames:
+            if filename in files:
+                yield os.path.join(dirpath, filename)
+                break
 
 
 def get_local_log(filename, basedir=settings.MANAGEMENT_COMMANDS_LOG):
     """
-    Returns absolute path to the log or raises RunTimeError if
+    Returns absolute path to the log, compressed or not, or raises RunTimeError if
     no one or more than one log file was found.
     """
 
-    files = list(search_files_in_sub_dirs(basedir, filename))
+    # The log not compressed yet is taken if compression was interrupted
+    # after its compressed copy had been completed
+    files = list(
+        search_files_in_sub_dirs(basedir, filename, filename + COMPRESSED_LOG_SUFFIX),
+    )
 
     if not files:
         msg = f"Log file {filename} wasn't found in {basedir} and its nested dirs"

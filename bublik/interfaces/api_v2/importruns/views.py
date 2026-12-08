@@ -17,7 +17,7 @@ from bublik.core.cache import RunCache
 from bublik.core.importruns.live.context import LiveLogContext, LiveLogError
 from bublik.core.importruns.source.run_traversal import schedule_runs
 from bublik.core.job_task import JobTaskExecutionService
-from bublik.core.logging import get_task_or_server_logger
+from bublik.core.logging import get_task_or_server_logger, open_local_log
 from bublik.core.shortcuts import get_current_scheme_host_prefix
 from bublik.core.utils import create_import_job, get_local_log
 from bublik.data.models import TaskExecution
@@ -98,7 +98,7 @@ class ImportrunsViewSet(ViewSet):
 
         logpath = get_local_log(task_id)
 
-        with open(logpath) as f:
+        with open_local_log(logpath) as f:
             lines = f.readlines()
 
         json_log = []

@@ -2,6 +2,7 @@
 # Copyright (C) 2016-2023 OKTET Labs Ltd. All rights reserved.
 
 from datetime import datetime
+import gzip
 import logging
 import os
 import os.path
@@ -12,6 +13,9 @@ from celery.utils.log import get_task_logger
 from pythonjsonlogger import jsonlogger
 
 from bublik import settings
+
+
+COMPRESSED_LOG_SUFFIX = '.gz'
 
 
 class TaskFileHandler(logging.FileHandler):
@@ -58,7 +62,7 @@ def parse_log(error_regex, project_regex, logpath, maxlen=5):
         msg = f'Log file {logpath} does not exist'
         raise FileNotFoundError(msg)
 
-    with open(logpath) as f:
+    with open_local_log(logpath) as f:
         matched = []
         project_name = None
 
@@ -79,3 +83,10 @@ def log_disk_space_usage(logger, msg, options):
     logger.info(msg)
     process = subprocess.run(cmd, check=False, capture_output=True, text=True)
     logger.info(f'{cmd} output:\n{process.stdout}')
+
+
+def open_local_log(logpath):
+    """Open the task log for reading as text, whether it is compressed or not."""
+    if str(logpath).endswith(COMPRESSED_LOG_SUFFIX):
+        return gzip.open(logpath, 'rt')
+    return open(logpath)
