@@ -115,3 +115,48 @@ class MiLogHandleTest(TestCase):
 
     def test_point(self):
         assert self.chart_views('graph4', 'P') == [self.measurement(3).id]
+
+
+class MiLogUndefinedValueTest(TestCase):
+    def setUp(self):
+        self.result = gen_test_iteration_result_simple('2077.01.01')
+        mi_log = {
+            'type': 'measurement',
+            'version': '1',
+            'tool': 'mytool',
+            'results': [
+                result(1, [entry(1), entry(None), entry(3)]),
+                result(2, [entry(None, aggr='max')]),
+            ],
+            'views': [
+                {
+                    'name': 'graph1',
+                    'type': 'point',
+                    'value': {'name': 'name2', 'type': 'type2', 'aggr': 'max'},
+                },
+            ],
+        }
+        HandlerArtifacts(self.result).handle_mi_artifact(mi_log)
+
+    def measurement(self, n):
+        return Measurement.objects.get(metas__name='name', metas__value=f'name{n}')
+
+    def test_undefined_value_keeps_its_position_in_a_list(self):
+        lists = MeasurementResultList.objects.filter(result=self.result)
+        assert list(lists.values_list('value', flat=True)) == [[1, None, 3]]
+
+    def test_single_undefined_value_is_saved(self):
+        singles = MeasurementResult.objects.filter(result=self.result)
+        assert list(singles.values_list('measurement', 'value')) == [
+            (self.measurement(2).id, None),
+        ]
+
+    def test_point_of_undefined_value_is_saved(self):
+        chart_views = ChartView.objects.filter(
+            view__metas__value='graph1',
+            type='P',
+            result=self.result,
+        )
+        assert list(chart_views.values_list('measurement', flat=True)) == [
+            self.measurement(2).id,
+        ]
