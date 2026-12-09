@@ -59,7 +59,11 @@ class Measurement(models.Model):
         related_name='measurements',
         help_text='A metadata identifier.',
     )
-    hash = models.CharField(max_length=64, help_text='Hash by hash_salt and all Meta fields')
+    hash = models.CharField(
+        max_length=64,
+        unique=True,
+        help_text='Hash by hash_salt and all Meta fields',
+    )
 
     class Meta:
         db_table = 'bublik_measurement'
@@ -222,7 +226,11 @@ class View(models.Model):
         related_name='views',
         help_text='A metadata identifier',
     )
-    hash = models.CharField(max_length=64, help_text='Hash by hash_salt and all Meta fields')
+    hash = models.CharField(
+        max_length=64,
+        unique=True,
+        help_text='Hash by hash_salt and all Meta fields',
+    )
 
     class Meta:
         db_table = 'bublik_view'
