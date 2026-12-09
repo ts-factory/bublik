@@ -71,7 +71,9 @@ class ChartViewBuilder:
 
         y_values = y_meas_res_list.representation()['value']
         x_values = x_meas_res_list.value if x_meas_res_list else list(range(len(y_values)))
-        self.dataset = [[x, y] for x, y in zip(x_values, y_values)]
+        # An undefined (None) Y value is kept to make a gap in the line,
+        # while a point with an undefined X value has no place on the graph.
+        self.dataset = [[x, y] for x, y in zip(x_values, y_values) if x is not None]
         self.dataset.insert(0, [self.axis_x['key'], self.axis_y['key']])
 
         return self
