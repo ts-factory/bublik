@@ -60,15 +60,15 @@ class DescribeSchemaErrorTest(SimpleTestCase):
         return describe_schema_error(cm.exception, instance)
 
     def test_violation_is_located(self):
-        details = self.get_details(make_run_log([make_entry(1.5), make_entry(None)]))
+        details = self.get_details(make_run_log([make_entry(1.5), make_entry(True)]))
         assert details == [
-            "Error: None is not of type 'number', 'string'",
+            "Error: True is not of type 'number', 'string', 'null'",
             'Iteration: net-drv-ts/throughput (TIN 42)',
             (
                 'Element: measurements #1 (measurement) > results #1 (throughput) '
                 '> entries #2 > value'
             ),
-            ('Data: {"aggr": "mean", "base_units": "bps", "multiplier": "1", "value": null}'),
+            ('Data: {"aggr": "mean", "base_units": "bps", "multiplier": "1", "value": true}'),
         ]
 
     def test_iteration_violation_has_no_element(self):
@@ -97,3 +97,12 @@ class DescribeSchemaErrorTest(SimpleTestCase):
     def test_violation_of_whole_data(self):
         details = self.get_details([])
         assert details[1] == 'Element: the whole data'
+
+
+class RunLogSchemaTest(SimpleTestCase):
+    def setUp(self):
+        self.schema = load_schema('run_log')
+
+    def test_undefined_measurement_values_are_valid(self):
+        series = {'aggr': 'series', 'base_units': 'bps', 'multiplier': '1', 'values': [1, None]}
+        validate(instance=make_run_log([make_entry(None), series]), schema=self.schema)

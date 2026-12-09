@@ -751,13 +751,13 @@
             "description": "Measurement entry. Entries are grouped internally by (aggr, base_units, multiplier). Exactly one of 'value' or 'values' must be present.",
             "properties": {
                 "value": {
-                    "type": ["number", "string"],
-                    "description": "Single value. Mutually exclusive with 'values' — exactly one of the two must be present."
+                    "type": ["number", "string", "null"],
+                    "description": "Single value. Mutually exclusive with 'values' — exactly one of the two must be present. Null stands for an undefined value: TE writes it for a value that is not a finite number (NaN or infinity)."
                 },
                 "values": {
                     "type": "array",
-                    "items": { "type": ["number", "string"] },
-                    "description": "List of values. Mutually exclusive with 'value' — exactly one of the two must be present."
+                    "items": { "type": ["number", "string", "null"] },
+                    "description": "List of values. Mutually exclusive with 'value' — exactly one of the two must be present. Null stands for an undefined value, as in 'value'."
                 },
                 "aggr": {
                     "type": "string",

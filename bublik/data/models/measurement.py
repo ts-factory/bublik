@@ -118,7 +118,10 @@ class MeasurementResult(models.Model):
         related_name='measurement_results',
         help_text='The measurement characteristics.',
     )
-    value = models.FloatField(help_text='The measurement value of the result')
+    value = models.FloatField(
+        null=True,
+        help_text='The measurement value of the result, None if undefined',
+    )
     result = models.ForeignKey(
         TestIterationResult,
         on_delete=models.CASCADE,
@@ -178,7 +181,10 @@ class MeasurementResultList(models.Model):
         on_delete=models.CASCADE,
         help_text='The measurement characteristics.',
     )
-    value = ArrayField(models.FloatField(), help_text='The measurement values of the result')
+    value = ArrayField(
+        models.FloatField(null=True),
+        help_text='The measurement values of the result, None if undefined',
+    )
     result = models.ForeignKey(
         TestIterationResult,
         on_delete=models.CASCADE,
