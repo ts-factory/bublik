@@ -410,15 +410,16 @@ class ReportTableBuilder:
             percentages[percentage_label] = {}
             self.formatters[percentage_label] = '%'
             for axis_x_val, point_data in points.items():
-                try:
-                    percentage = round(
-                        100 * (point_data['y_value'] / base_series[axis_x_val]['y_value'] - 1),
-                        2,
-                    )
-                except ZeroDivisionError:
-                    percentage = 'N/A'
-                except KeyError:
+                if axis_x_val not in base_series:
                     continue
+                value = point_data['y_value']
+                base_value = base_series[axis_x_val]['y_value']
+                # The gain is not defined if either value is undefined (None) or
+                # the base value is zero.
+                if value is None or base_value is None or base_value == 0:
+                    percentage = 'N/A'
+                else:
+                    percentage = round(100 * (value / base_value - 1), 2)
                 percentages[percentage_label][axis_x_val] = {'y_value': percentage}
         return percentages
 
