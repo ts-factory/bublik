@@ -22,6 +22,7 @@ from bublik.core.exceptions import (
     ImportrunsError,
     InvalidImportDataError,
     RunAlreadyExistsError,
+    RunImportedLiveError,
     RunOutsidePeriodError,
     get_safe_error_message,
 )
@@ -114,7 +115,10 @@ def with_import_events(func):
             debug_details.append(f'Run source URL: {run_source_url}')
             e.debug_details = debug_details
 
-            is_warning_error = isinstance(e, (RunOutsidePeriodError, RunAlreadyExistsError))
+            is_warning_error = isinstance(
+                e,
+                (RunOutsidePeriodError, RunAlreadyExistsError, RunImportedLiveError),
+            )
             error_data = get_safe_error_message(e)
             create_event(
                 facility=EventLog.FacilityChoices.IMPORTRUNS,

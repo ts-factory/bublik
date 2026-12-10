@@ -7,6 +7,7 @@ from django.core.management import call_command
 from django.db import transaction
 
 from bublik.core.datetime_formatting import get_run_tz, to_db_format, utc_ts_to_dt
+from bublik.core.exceptions import RunImportedLiveError
 from bublik.core.importruns import ImportMode, identify_run
 from bublik.core.importruns.live.plan_tracking import PlanItem
 from bublik.core.importruns.milog import HandlerArtifacts
@@ -225,6 +226,14 @@ def incremental_import(run_log, project_id, meta_data, run_completed, force):
     if run_id:
         run = TestIterationResult.objects.get(id=run_id)
         was_online = run.import_mode == ImportMode.LIVE
+        # The results of a run imported live come from the live import, and
+        # an import of its incomplete logs would switch the run from it
+        if was_online and not run_completed and not force:
+            msg = (
+                f'run {run_id} is imported live, so its logs can only be imported '
+                'once the run is complete, or forcibly'
+            )
+            raise RunImportedLiveError(message=msg)
         # It's always OK to add to imports that were originally online
         if run.finish and not was_online and not force:
             return run, False
