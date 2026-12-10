@@ -44,6 +44,12 @@ importruns_viewset_schema = extend_schema_view(
         a Celery task to import each of them. The URL must start with one of
         the logs bases URIs from the references configuration of the passed
         project or, if no project is passed, of any project.
+
+        An import of a run that continues an earlier import of it, as one
+        whose log has grown since, passes the Celery task ID of that import.
+        It is then a part of the same job and of the same task row: while
+        that task is queued or running, its ID is returned and nothing is
+        scheduled, otherwise a new task takes its place.
         """,
         parameters=[
             OpenApiParameter(
@@ -85,6 +91,15 @@ importruns_viewset_schema = extend_schema_view(
                 type=bool,
                 location=OpenApiParameter.QUERY,
                 description='Reimport runs that have already been imported',
+            ),
+            OpenApiParameter(
+                name='continue_task',
+                type=OpenApiTypes.UUID,
+                location=OpenApiParameter.QUERY,
+                description=(
+                    'Celery task ID of the earlier import of the run at the passed URL '
+                    'that this import continues'
+                ),
             ),
         ],
         request=None,

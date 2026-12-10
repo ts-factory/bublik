@@ -211,8 +211,17 @@ def add_tags(run, tags):
         )
 
 
-@MeasureTime('adding import ID')
-def add_import_id(run, import_id):
+@MeasureTime('setting import ID')
+def set_import_id(run, import_id):
+    """
+    Make the import ID of a run the ID of its latest import, which is the most
+    complete one.
+    """
+    MetaResult.objects.filter(
+        result=run,
+        meta__name='import_id',
+        meta__type='import',
+    ).delete()
     add_meta_result(
         m_data={'name': 'import_id', 'type': 'import', 'value': import_id},
         mr_data={'result': run},

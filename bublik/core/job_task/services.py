@@ -50,6 +50,26 @@ class TaskSummary:
 
 class JobTaskExecutionService:
     @staticmethod
+    def get_import_to_continue(task_id: UUID | None, url: str) -> JobTaskExecutionResult | None:
+        """
+        Find the import of a run that a new import of it continues: the one
+        whose task has the passed Celery task ID and whose run source URL is
+        the passed one. The run source URLs of imports end with a slash, as
+        the URLs to import are given one when they are processed.
+        """
+        if task_id is None:
+            return None
+        return (
+            JobTaskExecutionResult.objects.filter(
+                job__name=Job.NameChoices.IMPORTRUNS,
+                task_execution__task_id=task_id,
+                url=url if url.endswith('/') else f'{url}/',
+            )
+            .select_related('task_execution')
+            .first()
+        )
+
+    @staticmethod
     def list_job_task_queryset():
         return JobTaskExecutionResult.objects.filter(
             job__name=Job.NameChoices.IMPORTRUNS,
@@ -195,12 +215,7 @@ class JobTaskExecutionService:
             msg = "Import task corresponding to the passed ID doesn't exist"
             raise NotFoundError(msg)
 
-        unfinished_tasks = import_tasks.filter(
-            status__in=[
-                TaskExecution.StatusChoices.RECEIVED,
-                TaskExecution.StatusChoices.RUNNING,
-            ],
-        )
+        unfinished_tasks = import_tasks.filter(status__in=TaskExecution.UNFINISHED_STATUSES)
         if not unfinished_tasks.exists():
             msg = 'Import task has already finished'
             raise BublikAPIError(msg)

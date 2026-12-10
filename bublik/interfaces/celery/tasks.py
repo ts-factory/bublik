@@ -18,6 +18,8 @@ from celery.signals import (
 )
 from django.core.management import call_command
 from django.db import InterfaceError, OperationalError
+from django.db.models import DateTimeField, F, Value
+from django.db.models.functions import Coalesce
 import pendulum
 
 from bublik import settings
@@ -88,11 +90,16 @@ def add_started_import_task_event(sender=None, request=None, headers=None, body=
 
 @task_prerun.connect()
 def task_started_handler(sender=None, task_id=None, **kwargs):
+    # A task keeps the start of its first attempt, and one continuing an
+    # earlier import the start of that import (see continue_import)
     TaskExecution.objects.filter(task_id=task_id).exclude(
         status=TaskExecution.StatusChoices.REVOKED,
     ).update(
         status=TaskExecution.StatusChoices.RUNNING,
-        started_at=datetime.now(),
+        started_at=Coalesce(
+            F('started_at'),
+            Value(datetime.now(), output_field=DateTimeField()),
+        ),
     )
 
 
