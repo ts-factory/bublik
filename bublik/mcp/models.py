@@ -132,55 +132,10 @@ class LogContentFile(LogJsonModel):
     content: str = Field(..., description='Content string will display as preformatted text')
 
 
-class MeasurementEntry(LogJsonModel):
-    aggr: str
-    value: float
-    base_units: str
-    multiplier: str
-
-
-class MeasurementResultEntry(LogJsonModel):
-    type: str
-    description: str
-    name: str | None = None
-    entries: list[MeasurementEntry]
-
-
-class ChartType(Enum):
-    line_graph = 'line-graph'
-
-
-class AxisX(LogJsonModel):
-    type: str | None = None
-    name: str | None = None
-
-
-class AxisYItem(LogJsonModel):
-    type: str
-    name: str | None = None
-
-
-class MeasurementChartView(LogJsonModel):
-    name: str
-    type: ChartType
-    title: str
-    axis_x: AxisX
-    axis_y: list[AxisYItem] | None = None
-
-
-class LogContentMiChart(LogJsonModel):
-    type: Literal['measurement'] = Field('measurement')
-    version: int
-    tool: str
-    name: str | None = None
-    description: str | None = None
-    results: list[MeasurementResultEntry] = Field(..., description='Array of entries')
-    views: list[MeasurementChartView] = Field(..., description='Array of views')
-
-
 class LogContentMi(LogJsonModel):
     type: Literal['te-log-table-content-mi'] = Field('te-log-table-content-mi')
-    content: LogContentMiChart | dict[str, Any]
+    # Kept raw: a measurement can hold many values, and only its name is shown
+    content: dict[str, Any]
 
 
 class SnifferContentItem(LogJsonModel):
