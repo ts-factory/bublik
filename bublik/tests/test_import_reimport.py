@@ -38,8 +38,16 @@ class ReimportIterationTest(TestCase):
             meta=data.meta('objective', 'Ping the peer'),
         )
 
-        for name in ('add_test', 'add_objective', 'add_requirements', 'add_expected_result'):
+        # The expectation of the item in the log being imported
+        self.expectation = models.Expectation.objects.create(hash='expected')
+
+        for name in ('add_test', 'add_objective', 'add_requirements'):
             mock.patch.object(execution, name).start()
+        mock.patch.object(
+            execution,
+            'get_expectation',
+            return_value=self.expectation,
+        ).start()
         mock.patch.object(
             execution,
             'add_iteration',
@@ -112,6 +120,28 @@ class ReimportIterationTest(TestCase):
         rows = set(self.result_row.meta_results.values_list('id', flat=True))
         self._import('INCOMPLETE', verdicts=['Started'], err='unexpected')
         assert set(self.result_row.meta_results.values_list('id', flat=True)) == rows
+
+    def _expectation_rows(self):
+        return set(
+            models.Expectation.results.through.objects.filter(
+                testiterationresult=self.result_row,
+            ).values_list('id', 'expectation_id'),
+        )
+
+    def test_reimport_keeps_unchanged_expectations(self):
+        self.result_row.expectations.add(self.expectation)
+        rows = self._expectation_rows()
+        self._import('PASSED')
+        assert self._expectation_rows() == rows
+
+    def test_reimport_replaces_changed_expectations(self):
+        self.result_row.expectations.add(models.Expectation.objects.create(hash='earlier'))
+        self._import('PASSED')
+        assert list(self.result_row.expectations.all()) == [self.expectation]
+
+    def test_first_import_adds_expectations(self):
+        self._import('PASSED', reimport=False)
+        assert list(self.result_row.expectations.all()) == [self.expectation]
 
     def test_first_import_only_adds(self):
         replace = mock.patch.object(execution, 'replace_obtained_result').start()

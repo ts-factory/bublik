@@ -346,7 +346,7 @@ def replace_obtained_result(iteration_result, result, verdicts=None, err=None):
     add_obtained_result(iteration_result, result, verdicts, err)
 
 
-def add_expected_result(
+def get_expectation(
     iteration_result,
     result,
     verdicts=None,
@@ -388,6 +388,25 @@ def add_expected_result(
         {'expectmeta_set': expect_metas},
     )
     expectation, _ = expectation_serializer.get_or_create()
+    return expectation
+
+
+def add_expected_result(
+    iteration_result,
+    result,
+    verdicts=None,
+    tag_expression=None,
+    keys=None,
+    notes=None,
+):
+    expectation = get_expectation(
+        iteration_result,
+        result,
+        verdicts,
+        tag_expression,
+        keys,
+        notes,
+    )
     expectation.results.add(iteration_result)
 
     return expectation
