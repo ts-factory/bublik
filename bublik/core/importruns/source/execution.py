@@ -14,7 +14,6 @@ from bublik.core.importruns.stats import collect_import_stats, counted
 from bublik.core.importruns.utils import MeasureTime
 from bublik.core.logging import get_task_or_server_logger
 from bublik.core.run.objects import (
-    add_expected_result,
     add_iteration,
     add_iteration_result,
     add_objective,
@@ -24,6 +23,7 @@ from bublik.core.run.objects import (
     add_test,
     clear_run_count,
     del_blank_iteration_results,
+    get_expectation,
     replace_obtained_result,
     set_prologues_counts,
     set_run_count,
@@ -130,48 +130,55 @@ def handle_iteration(  # noqa: PLR0913, PLR0917
         data['err'],
     )
 
-    with transaction.atomic():
-        # Clear iteration result expectations before adding them, as the fix
-        # for bug #318 may have changed the set of metas identifying an expectation
-        # for the same data, which would cause duplicates on force imports.
-        iteration_result.expectations.clear()
-
-        expected = data.get('expected')
-        if expected:
-            # Top-level key and notes apply to every expected result,
-            # per-result ones apply only to the result they belong to.
-            common_keys = [expected['key']] if 'key' in expected else []
-            common_notes = [expected['notes']] if 'notes' in expected else []
-            for expected_result in expected['results']:
-                keys = common_keys.copy()
-                if 'key' in expected_result:
-                    keys.append(expected_result['key'])
-                notes = common_notes.copy()
-                if 'notes' in expected_result:
-                    notes.append(expected_result['notes'])
-                add_expected_result(
+    expectations = []
+    expected = data.get('expected')
+    if expected:
+        # Top-level key and notes apply to every expected result,
+        # per-result ones apply only to the result they belong to.
+        common_keys = [expected['key']] if 'key' in expected else []
+        common_notes = [expected['notes']] if 'notes' in expected else []
+        for expected_result in expected['results']:
+            keys = common_keys.copy()
+            if 'key' in expected_result:
+                keys.append(expected_result['key'])
+            notes = common_notes.copy()
+            if 'notes' in expected_result:
+                notes.append(expected_result['notes'])
+            expectations.append(
+                get_expectation(
                     iteration_result,
                     expected_result['status'],
                     expected_result.get('verdicts'),
                     expected.get('tag_expression'),
                     keys,
                     notes,
-                )
-        else:
-            keys = [obtained['key']] if 'key' in obtained else []
-            if 'key' in obtained_result:
-                keys.append(obtained_result['key'])
-            notes = [obtained['notes']] if 'notes' in obtained else []
-            if 'notes' in obtained_result:
-                notes.append(obtained_result['notes'])
-            add_expected_result(
+                ),
+            )
+    else:
+        keys = [obtained['key']] if 'key' in obtained else []
+        if 'key' in obtained_result:
+            keys.append(obtained_result['key'])
+        notes = [obtained['notes']] if 'notes' in obtained else []
+        if 'notes' in obtained_result:
+            notes.append(obtained_result['notes'])
+        expectations.append(
+            get_expectation(
                 iteration_result,
                 obtained_result['status'],
                 obtained_result.get('verdicts'),
                 obtained.get('tag_expression'),
                 keys,
                 notes,
-            )
+            ),
+        )
+
+    if reimport:
+        # An earlier import of the run may have had a different log, or the fix
+        # for bug #318 may have changed the set of metas identifying an expectation
+        # for the same data: only the expectations that differ are removed or added.
+        iteration_result.expectations.set(expectations)
+    else:
+        iteration_result.expectations.add(*expectations)
 
     artifacts = obtained['result'].get('artifacts')
     if artifacts:
