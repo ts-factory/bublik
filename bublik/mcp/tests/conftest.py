@@ -89,20 +89,30 @@ def snapshot_md(snapshot: SnapshotAssertion) -> SnapshotAssertion:
 
 
 @pytest.fixture
-def single_example_log() -> JsonLog:
+def log_data() -> dict:
     """
-    Load comprehensive.json for tests.
+    Load comprehensive.json as raw JSON, for tests that change it before validating.
 
     Returns:
-        Validated JsonLog instance
+        Fresh dict for each test
     """
     example_file = EXAMPLES_DIR / 'comprehensive.json'
     if not example_file.exists():
         pytest.skip(f'Example file not found: {example_file}')
 
     with open(example_file) as f:
-        data = json.load(f)
-    return JsonLog.model_validate(data)
+        return json.load(f)
+
+
+@pytest.fixture
+def single_example_log(log_data: dict) -> JsonLog:
+    """
+    Load comprehensive.json for tests.
+
+    Returns:
+        Validated JsonLog instance
+    """
+    return JsonLog.model_validate(log_data)
 
 
 @pytest.fixture
