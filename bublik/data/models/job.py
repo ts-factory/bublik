@@ -76,6 +76,9 @@ class TaskExecution(models.Model):
         FAILURE = 'FAILURE'
         REVOKED = 'REVOKED'
 
+    # The statuses of a task that is queued or running
+    UNFINISHED_STATUSES = (StatusChoices.RECEIVED, StatusChoices.RUNNING)
+
     task_id = models.UUIDField(
         unique=True,
         db_index=True,

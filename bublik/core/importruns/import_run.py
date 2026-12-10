@@ -33,7 +33,7 @@ from bublik.core.importruns.utils import MeasureTime, describe_schema_error, run
 from bublik.core.logging import get_task_or_server_logger
 from bublik.core.run.actions import prepare_cache_for_completed_run
 from bublik.core.run.metadata import MetaData
-from bublik.core.run.objects import add_import_id, add_run_log
+from bublik.core.run.objects import add_run_log, set_import_id
 from bublik.core.url import save_url_to_dir
 from bublik.core.utils import create_event, get_import_job_task
 from bublik.data.models import EventLog, GlobalConfigs, JobTaskExecutionResult, Project
@@ -68,10 +68,13 @@ def with_import_events(func):
 
         # An import task whose worker process is lost is queued again
         # (see the importruns task), so each attempt starts here, and those
-        # interrupted have neither succeeded nor failed
+        # interrupted have neither succeeded nor failed. Only the attempts of
+        # this task count, as the imports of a run that continue one another
+        # share its job task
         events = EventLog.objects.filter(
             job_task_execution=job_task_execution,
             facility=EventLog.FacilityChoices.IMPORTRUNS,
+            msg__contains=task_msg,
         )
         previous_attempts = (
             events.filter(msg__startswith='started import ').count()
@@ -305,7 +308,7 @@ def import_run(  # noqa: C901
                 force,
             )
             if created:
-                add_import_id(run, task_id)
+                set_import_id(run, task_id)
                 add_run_log(run, suffix_url, logs_base)
 
         JobTaskExecutionResult.objects.filter(
