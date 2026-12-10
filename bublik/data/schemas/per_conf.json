@@ -272,6 +272,12 @@
             "type": "string",
             "default": ".done"
         },
+        "INCOMPLETE_RUN_TIMEOUT": {
+            "description": "Represents the number of hours since the last import of a run imported while it was going, after which the run is taken as interrupted unless its complete logs have been imported",
+            "type": "integer",
+            "minimum": 1,
+            "default": 24
+        },
         "RUN_KEY_METAS": {
             "description": "Represents meta name in meta_data.json that allows Bublik to distinguish one run from another",
             "type": "array",
