@@ -37,6 +37,7 @@ class LogPagination(LogJsonModel):
 class LogParameter(LogJsonModel):
     name: str
     value: str
+    description: str | None = None
 
 
 class LogAuthor(LogJsonModel):
@@ -260,6 +261,39 @@ class JsonLog(LogJsonModel):
 # ============================================================================
 
 
+def escape_table_cell(text: str) -> str:
+    """
+    Escape text for a single markdown table cell.
+    """
+    return text.replace('|', '\\|').replace('\n', ' ')
+
+
+def _parameters_table(parameters: list[LogParameter]) -> list[str]:
+    """
+    Render parameters as a markdown table.
+
+    Descriptions are optional: the column is added only when some parameter has one.
+    """
+    if not any(p.description for p in parameters):
+        return [
+            '| Name | Value |',
+            '|------|-------|',
+            *(
+                f'| {escape_table_cell(p.name)} | {escape_table_cell(p.value)} |'
+                for p in parameters
+            ),
+        ]
+    return [
+        '| Name | Value | Description |',
+        '|------|-------|-------------|',
+        *(
+            f'| {escape_table_cell(p.name)} | {escape_table_cell(p.value)} '
+            f'| {escape_table_cell(p.description or "")} |'
+            for p in parameters
+        ),
+    ]
+
+
 class LogLine(BaseModel):
     """
     Single log line with markdown conversion support.
@@ -323,8 +357,7 @@ class LogLine(BaseModel):
         if self.content_truncated:
             content = f'[TRUNCATED: {self.original_content_length} chars] {content}'
 
-        # Escape pipe characters in content for markdown tables
-        content = content.replace('|', '\\|').replace('\n', ' ')
+        content = escape_table_cell(content)
         return (
             f'| {self.line_number} | {self.depth} | {self.level} | '
             f'{self.entity_name}:{self.user_name} | {self.timestamp} | {content} |'
@@ -530,11 +563,7 @@ class LogOverview(BaseModel):
             sections.append('')
             sections.append('## Parameters')
             sections.append('')
-            sections.append('| Name | Value |')
-            sections.append('|------|-------|')
-            for p in self.parameters:
-                value = p.value.replace('|', '\\|').replace('\n', ' ')
-                sections.append(f'| {p.name} | {value} |')
+            sections.extend(_parameters_table(self.parameters))
 
         # Verdicts
         if self.verdicts:

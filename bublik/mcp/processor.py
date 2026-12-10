@@ -18,6 +18,7 @@ from bublik.mcp.models import (
     LogLine,
     LogLinesResult,
     LogOverview,
+    escape_table_cell,
 )
 
 
@@ -564,18 +565,6 @@ class LogProcessor:
 
         return lines
 
-    def _escape_markdown_table_cell(self, text: str) -> str:
-        """
-        Escape pipe characters for markdown tables.
-
-        Args:
-            text: Text to escape
-
-        Returns:
-            Escaped text with | replaced by \\|
-        """
-        return str(text).replace('|', '\\|')
-
     def _format_file_block(self, content: str) -> str:
         """
         Format file content in a code block.
@@ -608,7 +597,7 @@ class LogProcessor:
 
         lines = [header, separator]
         for row in dump:
-            escaped_cells = [self._escape_markdown_table_cell(cell) for cell in row]
+            escaped_cells = [escape_table_cell(cell) for cell in row]
             padded_cells = escaped_cells + [''] * (num_cols - len(escaped_cells))
             lines.append('| ' + ' | '.join(padded_cells) + ' |')
 
@@ -634,9 +623,9 @@ class LogProcessor:
 
         lines = [header_row, separator]
         for item in content:
-            cells = [self._escape_markdown_table_cell(item.label)]
+            cells = [escape_table_cell(item.label)]
             padded_content = item.content + [''] * (max_content_cols - len(item.content))
-            cells.extend(self._escape_markdown_table_cell(c) for c in padded_content)
+            cells.extend(escape_table_cell(c) for c in padded_content)
             lines.append('| ' + ' | '.join(cells) + ' |')
 
         return '\n'.join(lines)
