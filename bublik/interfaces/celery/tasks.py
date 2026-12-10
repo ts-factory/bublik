@@ -24,7 +24,13 @@ import pendulum
 
 from bublik import settings
 from bublik.core.exceptions import get_safe_error_message
-from bublik.core.logging import get_task_or_server_logger, parse_log
+from bublik.core.importruns.stats import collect_import_stats
+from bublik.core.logging import (
+    continue_task_log,
+    get_task_or_server_logger,
+    parse_log,
+    settle_task_log,
+)
 from bublik.core.mail import send_importruns_failed_mail
 from bublik.core.utils import create_event, get_import_job_task
 from bublik.data.models import EventLog, Project, TaskExecution, TestIterationResult
@@ -246,7 +252,7 @@ def is_database_connection_lost(error: BaseException) -> bool:
 
 
 @app.task(bind=True, name='import', acks_late=True, reject_on_worker_lost=True)
-def importruns(
+def importruns(  # noqa: PLR0913
     self,
     requesting_host,
     job_id,
@@ -255,12 +261,24 @@ def importruns(
     date_from,
     date_to,
     force,
+    *,
+    continued_task=None,
 ):
     task_id = self.request.id
     os.environ['TASK_ID'] = task_id
 
+    # An import that continues an earlier one logs into the log of that import
+    number = continue_task_log(task_id, continued_task) if continued_task else None
+
     logger = get_task_or_server_logger()
     logpath = logger.handlers[0].logpath
+    log_offset = os.path.getsize(logpath) if number else 0
+    start_time = datetime.now()
+    if number:
+        logger.info(
+            f'incremental import {number} (task {task_id}) is started',
+            extra={'incremental': True},
+        )
 
     # To avoid cyclic dependency between importruns.py and this module
     from bublik.core.importruns.import_run import import_run  # noqa: PLC0415
@@ -296,43 +314,53 @@ def importruns(
         logger.info(f'[URL]:  {run_source_url}')
         logger.info(f'[RUN]:  curl {query_url}')
 
-        import_run(
-            job_id=job_id,
-            task_id=task_id,
-            run_source_url=run_source_url,
-            project_name=project_name,
-            date_from=(
-                pendulum.instance(
-                    datetime.combine(
-                        pendulum.parse(date_from).date(),
-                        datetime.min.time(),
-                    ),
-                )
-                if date_from
-                else pendulum.instance(
-                    datetime.combine(
-                        datetime.min.date(),
-                        datetime.min.time(),
-                    ),
-                )
-            ),
-            date_to=(
-                pendulum.instance(
-                    datetime.combine(
-                        pendulum.parse(date_to).date(),
-                        datetime.max.time(),
-                    ),
-                )
-                if date_to
-                else pendulum.instance(
-                    datetime.combine(
-                        datetime.max.date(),
-                        datetime.max.time(),
-                    ),
-                )
-            ),
-            force=force,
-        )
+        with collect_import_stats() as stats:
+            import_run(
+                job_id=job_id,
+                task_id=task_id,
+                run_source_url=run_source_url,
+                project_name=project_name,
+                date_from=(
+                    pendulum.instance(
+                        datetime.combine(
+                            pendulum.parse(date_from).date(),
+                            datetime.min.time(),
+                        ),
+                    )
+                    if date_from
+                    else pendulum.instance(
+                        datetime.combine(
+                            datetime.min.date(),
+                            datetime.min.time(),
+                        ),
+                    )
+                ),
+                date_to=(
+                    pendulum.instance(
+                        datetime.combine(
+                            pendulum.parse(date_to).date(),
+                            datetime.max.time(),
+                        ),
+                    )
+                    if date_to
+                    else pendulum.instance(
+                        datetime.combine(
+                            datetime.max.date(),
+                            datetime.max.time(),
+                        ),
+                    )
+                ),
+                force=force,
+            )
+
+        if number:
+            logger.info(
+                f'incremental import {number} (task {task_id}) is completed in '
+                f'[{datetime.now() - start_time}] -- '
+                f'{stats.counts["replaced_obtained_result"]} results updated, '
+                f'{stats.counts["created_iter_res_obj"]} added',
+                extra={'incremental': True},
+            )
 
         return task_id
 
@@ -353,6 +381,12 @@ def importruns(
         logger.error(
             f'Importruns failed: {error_data}',
         )
+        if number:
+            logger.error(
+                f'incremental import {number} (task {task_id}) is failed in '
+                f'[{datetime.now() - start_time}] -- Error: {error_data}',
+                extra={'incremental': True},
+            )
         raise
 
     finally:
@@ -362,12 +396,14 @@ def importruns(
         # The failure is reported once the import is not retried
         if not retrying:
             add_to_message = None
+            settle_task_log(final=False)
 
             try:
                 errors, log_project_name = parse_log(
                     r'"ERROR"',
                     r'the project name is ([^"]+)',
                     logpath,
+                    offset=log_offset,
                 )
                 project_name = log_project_name or project_name
                 project_id = (

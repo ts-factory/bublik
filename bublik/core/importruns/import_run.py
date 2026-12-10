@@ -30,7 +30,7 @@ from bublik.core.importruns import categorization, extract_logs_base
 from bublik.core.importruns.source import incremental_import
 from bublik.core.importruns.telog import JSONLog
 from bublik.core.importruns.utils import MeasureTime, describe_schema_error, runtime
-from bublik.core.logging import get_task_or_server_logger
+from bublik.core.logging import get_task_or_server_logger, settle_task_log
 from bublik.core.run.actions import prepare_cache_for_completed_run
 from bublik.core.run.metadata import MetaData
 from bublik.core.run.objects import add_run_log, set_import_id
@@ -296,6 +296,10 @@ def import_run(  # noqa: C901
         else:
             # Always count Logs without meta_data.json as completed
             run_completed = True
+
+        # An import that continues an earlier one is logged in full if it is
+        # the import of the complete run
+        settle_task_log(final=run_completed)
 
         # Import run incrementally. The logs link is added in the same transaction,
         # as force import removes it along with other metas missing from metadata.

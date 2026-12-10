@@ -113,6 +113,7 @@ class ContinueImportTest(TestCase):
         self.apply_async.assert_called_once()
         call = self.apply_async.call_args
         assert call.kwargs['args'][1:] == (job_task.job_id, URL)
+        assert call.kwargs['kwargs']['continued_task'] == str(earlier.task_id)
         assert call.kwargs['task_id'] == task_id
 
     def test_run_source_url_of_earlier_import_is_imported(self):
