@@ -402,7 +402,8 @@ async def get_log_overview(
     Get structured log overview with metadata and optional scenario logs.
 
     Extracts comprehensive log header information including test metadata,
-    parameters, verdicts, artifacts, requirements, authors, and statistics.
+    parameters with their descriptions, verdicts, artifacts, requirements,
+    authors, and statistics.
 
     Args:
         result_id: Test result ID
