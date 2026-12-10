@@ -24,6 +24,7 @@ from bublik.core.run.objects import (
     add_test,
     clear_run_count,
     del_blank_iteration_results,
+    replace_obtained_result,
     set_prologues_counts,
     set_run_count,
     set_run_import_mode,
@@ -32,7 +33,7 @@ from bublik.data.models import TestIterationResult
 
 
 @MeasureTime('handling iterations')
-def handle_iterations(run_log, run, project_id, tests_nums_prologues):
+def handle_iterations(run_log, run, project_id, tests_nums_prologues, reimport):
     for iteration_data in run_log['iters']:
         handle_iteration(
             iteration_data,
@@ -43,11 +44,12 @@ def handle_iterations(run_log, run, project_id, tests_nums_prologues):
             None,
             0,
             tests_nums_prologues,
+            reimport,
         )
 
 
 @counted('iter_obj')
-def handle_iteration(
+def handle_iteration(  # noqa: PLR0913, PLR0917
     data,
     run,
     project_id,
@@ -56,6 +58,7 @@ def handle_iteration(
     parent_test,
     parent_depth,
     tests_nums_prologues,
+    reimport,
 ):
     if not data['name'] and data['type'] == 'session':
         data['name'] = 'session'
@@ -117,7 +120,10 @@ def handle_iteration(
 
     obtained_result = obtained['result']
 
-    add_obtained_result(
+    # An earlier import of the run may have had a different log, and its
+    # result, verdicts and error must not stay next to the ones of this import.
+    add_or_replace = replace_obtained_result if reimport else add_obtained_result
+    add_or_replace(
         iteration_result,
         obtained_result['status'],
         obtained_result.get('verdicts'),
@@ -187,6 +193,7 @@ def handle_iteration(
             test,
             parent_depth + 1,
             tests_nums_prologues,
+            reimport,
         )
 
 
@@ -250,7 +257,13 @@ def incremental_import(run_log, project_id, meta_data, run_completed, force):
 
     if run_log.get('iters') is not None:
         with collect_import_stats() as stats:
-            handle_iterations(run_log, run, project_id, tests_nums_prologues)
+            handle_iterations(
+                run_log,
+                run,
+                project_id,
+                tests_nums_prologues,
+                reimport=bool(run_id),
+            )
         logger.info(f'the number of handled iterations is {stats.counts["iter_obj"]}')
         logger.info(
             f'the number of created iteration objects is {stats.counts["created_iter_obj"]}',
