@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 from django.conf import settings
 
-from bublik.core.logging import get_task_or_server_logger
+from bublik.core.logging import COMPRESSED_LOG_SUFFIX, get_task_or_server_logger
 from bublik.data.models import EventLog
 
 
@@ -106,19 +106,29 @@ def empty_to_none(data, fields):
     return data
 
 
-def search_files_in_sub_dirs(basedir, filename):
+def search_files_in_sub_dirs(basedir, *filenames):
+    """
+    Yield the paths to the files with the passed names, at most one per directory:
+    the one whose name comes first.
+    """
     for dirpath, _dirs, files in os.walk(basedir):
-        if filename in files:
-            yield os.path.join(dirpath, filename)
+        for filename in filenames:
+            if filename in files:
+                yield os.path.join(dirpath, filename)
+                break
 
 
 def get_local_log(filename, basedir=settings.MANAGEMENT_COMMANDS_LOG):
     """
-    Returns absolute path to the log or raises RunTimeError if
+    Returns absolute path to the log, compressed or not, or raises RunTimeError if
     no one or more than one log file was found.
     """
 
-    files = list(search_files_in_sub_dirs(basedir, filename))
+    # The log not compressed yet is taken if compression was interrupted
+    # after its compressed copy had been completed
+    files = list(
+        search_files_in_sub_dirs(basedir, filename, filename + COMPRESSED_LOG_SUFFIX),
+    )
 
     if not files:
         msg = f"Log file {filename} wasn't found in {basedir} and its nested dirs"
@@ -233,7 +243,8 @@ def create_event(facility, severity, msg, job_task_execution):
 
 
 def create_import_job(init_url):
-    from bublik.data.models import ImportJob
+    # Job models are not loaded yet when bublik.data.models imports this module
+    from bublik.data.models import ImportJob  # noqa: PLC0415
 
     return ImportJob.objects.create(
         name=ImportJob.NameChoices.IMPORTRUNS,
@@ -243,7 +254,12 @@ def create_import_job(init_url):
 
 
 def get_import_job_task(job_id, task_id=None, run_source_url=None):
-    from bublik.data.models import JobTaskExecution, JobTaskExecutionResult, TaskExecution
+    # Job models are not loaded yet when bublik.data.models imports this module
+    from bublik.data.models import (  # noqa: PLC0415
+        JobTaskExecution,
+        JobTaskExecutionResult,
+        TaskExecution,
+    )
 
     if task_id is None:
         return JobTaskExecution.objects.get_or_create(
