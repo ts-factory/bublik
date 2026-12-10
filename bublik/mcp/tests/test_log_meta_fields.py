@@ -96,3 +96,34 @@ def test_scenario_depth_jump_stays_a_list(log_data: dict):
     ]
 
     assert '1. Top\n   - Deep\n' in _overview_markdown(log_data)
+
+
+def _measurement(data: dict) -> dict:
+    return data['root'][0]['content'][3]['data'][0]['log_content'][0]['content']
+
+
+def _measurement_line(data: dict) -> str:
+    lines = LogProcessor(JsonLog.model_validate(data)).flat_lines
+    return next(line.content for line in lines if line.content_type == 'measurement')
+
+
+def test_measurement_shows_only_its_name(log_data: dict):
+    entries = _measurement(log_data)['results'][0]['entries']
+    entries.append({'aggr': 'single', 'values': [123456.789] * 10000})
+
+    assert _measurement_line(log_data) == '[MEASUREMENT: throughput]'
+
+
+def test_measurement_without_a_name(log_data: dict):
+    del _measurement(log_data)['name']
+
+    assert _measurement_line(log_data) == '[MEASUREMENT]'
+
+
+def test_measurement_of_any_shape_is_read(log_data: dict):
+    log_data['root'][0]['content'][3]['data'][0]['log_content'][0]['content'] = {
+        'name': 'raw',
+        'results': 'not a list',
+    }
+
+    assert _measurement_line(log_data) == '[MEASUREMENT: raw]'

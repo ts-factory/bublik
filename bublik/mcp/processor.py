@@ -653,12 +653,13 @@ class LogProcessor:
             elif block.type == 'te-log-table-content-file':
                 texts.append(self._format_file_block(block.content))
             elif block.type == 'te-log-table-content-mi':
-                content = block.content
-                if hasattr(content, 'type') and content.type == 'measurement':
-                    name = getattr(content, 'name', None) or 'unnamed'
-                    texts.append(f'[MEASUREMENT: {name}]')
-                else:
-                    texts.append('[MEASUREMENT]')
+                # Only the name: the values of a measurement are never shown
+                name = block.content.get('name')
+                texts.append(
+                    f'[MEASUREMENT: {name}]'
+                    if isinstance(name, str) and name
+                    else '[MEASUREMENT]'
+                )
             elif block.type == 'te-log-table-content-memory-dump':
                 texts.append(self._format_memory_dump_table(block.dump))
             elif block.type == 'te-log-table-content-packet-sniffer':

@@ -14,7 +14,7 @@
 
 | Line | Depth | Level | Entity:User | Time | Content |
 |------|-------|-------|-------------|------|---------|
-| 1 | 0 | VERB | Test:Self | <TIME> | [MEASUREMENT] |
+| 1 | 0 | VERB | Test:Self | <TIME> | [MEASUREMENT: throughput] |
 | 2 | 0 | INFO | Test:Artifact | <TIME> | Saving core dump to core_dump.bin |
 | 3 | 0 | ERROR | Test:Verdict | <TIME> | Test FAILED: Memory allocation failed with ENOMEM |
 | 4 | 0 | INFO | Tester:Run | <TIME> | Test execution finished with errors |
