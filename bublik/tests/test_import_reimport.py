@@ -7,6 +7,7 @@ from django.test import TestCase
 from django.utils import timezone
 
 from bublik.core.importruns.source import execution
+from bublik.core.importruns.stats import collect_import_stats
 from bublik.core.run.classification import ClassificationService
 from bublik.core.run.objects import set_prologues_counts
 from bublik.data import models
@@ -122,6 +123,16 @@ class ReimportIterationTest(TestCase):
         rows = set(self.result_row.meta_results.values_list('id', flat=True))
         self._import('INCOMPLETE', verdicts=['Started'], err='unexpected')
         assert set(self.result_row.meta_results.values_list('id', flat=True)) == rows
+
+    def test_replaced_results_are_counted(self):
+        with collect_import_stats() as stats:
+            self._import('PASSED')
+        assert stats.counts['replaced_obtained_result'] == 1
+
+    def test_unchanged_results_are_not_counted(self):
+        with collect_import_stats() as stats:
+            self._import('INCOMPLETE', verdicts=['Started'], err='unexpected')
+        assert stats.counts['replaced_obtained_result'] == 0
 
     def _expectation_rows(self):
         return set(

@@ -238,6 +238,8 @@ def incremental_import(run_log, project_id, meta_data, run_completed, force):
         if run.finish and not was_online and not force:
             return run, False
         if run_completed:
+            if run.finish is None:
+                logger.info('this is the final import of the run')
             run.start = run_start
             run.finish = run_finish
             run.project_id = project_id

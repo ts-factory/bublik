@@ -99,6 +99,7 @@ def delete_orphan_meta(sender, instance, **kwargs):
 
 CREATED_OBJECTS_STATS_KEYS = {
     TestIteration: 'created_iter_obj',
+    TestIterationResult: 'created_iter_res_obj',
     Measurement: 'created_meas_obj',
     MeasurementResult: 'created_meas_res_obj',
     MeasurementResultList: 'created_meas_res_obj',
@@ -106,6 +107,7 @@ CREATED_OBJECTS_STATS_KEYS = {
 
 
 @receiver(post_save, sender=TestIteration)
+@receiver(post_save, sender=TestIterationResult)
 @receiver(post_save, sender=Measurement)
 @receiver(post_save, sender=MeasurementResult)
 @receiver(post_save, sender=MeasurementResultList)

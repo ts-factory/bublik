@@ -255,7 +255,7 @@ def continue_import(
         try:
             tasks.importruns.apply_async(
                 args=(requesting_host, job_task.job_id, run_source_url),
-                kwargs=importruns_params,
+                kwargs={**importruns_params, 'continued_task': continued_task},
                 task_id=str(task_id),
             )
         except Exception:

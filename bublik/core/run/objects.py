@@ -8,6 +8,7 @@ from django.db.models import Count
 
 from bublik.core.config.services import ConfigServices
 from bublik.core.exceptions import ImportrunsError
+from bublik.core.importruns.stats import current_stats
 from bublik.core.importruns.utils import MeasureTime
 from bublik.core.logging import get_task_or_server_logger
 from bublik.core.meta.categorization import categorize_meta
@@ -345,6 +346,7 @@ def replace_obtained_result(iteration_result, result, verdicts=None, err=None):
     Make the obtained result, verdicts and error of an iteration result the
     given ones. They are left as they are if they are already the given ones,
     as most items of a run imported again have not changed since.
+    Those replaced are counted in the import statistics.
     """
     obtained = [('verdict', verdict, serial) for serial, verdict in enumerate(verdicts or [])]
     if result is not None:
@@ -361,6 +363,7 @@ def replace_obtained_result(iteration_result, result, verdicts=None, err=None):
 
     current.delete()
     add_obtained_result(iteration_result, result, verdicts, err)
+    current_stats().incr('replaced_obtained_result')
 
 
 def get_expectation(
