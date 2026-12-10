@@ -8,11 +8,13 @@ from django.utils import timezone
 
 from bublik.core.importruns.source import execution
 from bublik.core.run.classification import ClassificationService
+from bublik.core.run.objects import set_prologues_counts
 from bublik.data import models
 from bublik.tests import classification_data as data
 
 
 OBTAINED_TYPES = ('result', 'verdict', 'err')
+PROLOGUE_COUNT = 'expected_items_prologue'
 
 
 @data.isolated_caches
@@ -60,7 +62,7 @@ class ReimportIterationTest(TestCase):
         ).start()
         self.addCleanup(mock.patch.stopall)
 
-    def _import(self, status, verdicts=(), err=None, reimport=True):
+    def _import(self, status, verdicts=(), err=None, reimport=True, prologues=None):
         timestamp = self.result_row.start.timestamp()
         execution.handle_iteration(
             {
@@ -85,7 +87,7 @@ class ReimportIterationTest(TestCase):
             None,
             None,
             0,
-            {},
+            prologues or {},
             reimport,
         )
 
@@ -143,12 +145,42 @@ class ReimportIterationTest(TestCase):
         self._import('PASSED', reimport=False)
         assert list(self.result_row.expectations.all()) == [self.expectation]
 
+    def _prologue_counts(self):
+        return list(
+            models.MetaResult.objects.filter(
+                result=self.result_row,
+                meta__name=PROLOGUE_COUNT,
+                meta__type='count',
+            ).values_list('meta__value', flat=True),
+        )
+
+    def test_unpassed_prologue_counts_its_tests(self):
+        self._import('FAILED', err='unexpected', prologues={1: 5})
+        assert self._prologue_counts() == ['5']
+
+    def test_prologue_going_in_going_run_counts_nothing(self):
+        self.run_row.finish = None
+        self.run_row.save()
+        self._import('INCOMPLETE', err='unexpected', prologues={1: 5})
+        assert self._prologue_counts() == []
+
+    def test_prologue_cut_off_in_finished_run_counts_its_tests(self):
+        self._import('INCOMPLETE', err='unexpected', prologues={1: 5})
+        assert self._prologue_counts() == ['5']
+
+    def test_passed_prologue_drops_earlier_count(self):
+        set_prologues_counts(self.result_row, PROLOGUE_COUNT, 5)
+        self._import('PASSED', prologues={1: 5})
+        assert self._prologue_counts() == []
+
     def test_first_import_only_adds(self):
         replace = mock.patch.object(execution, 'replace_obtained_result').start()
         add = mock.patch.object(execution, 'add_obtained_result').start()
-        self._import('PASSED', reimport=False)
+        clear_count = mock.patch.object(execution, 'clear_prologues_counts').start()
+        self._import('PASSED', reimport=False, prologues={1: 5})
         replace.assert_not_called()
         add.assert_called_once()
+        clear_count.assert_not_called()
 
 
 @data.isolated_caches

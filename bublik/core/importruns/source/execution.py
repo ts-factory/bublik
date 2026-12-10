@@ -21,6 +21,7 @@ from bublik.core.run.objects import (
     add_requirements,
     add_tags,
     add_test,
+    clear_prologues_counts,
     clear_run_count,
     del_blank_iteration_results,
     get_expectation,
@@ -106,19 +107,25 @@ def handle_iteration(  # noqa: PLR0913, PLR0917
     )
 
     obtained = data['obtained']
+    obtained_result = obtained['result']
 
     plan_id = data['plan_id']
-    if plan_id in tests_nums_prologues and obtained['result']['status'] not in [
-        'PASSED',
-        'FAKED',
-    ]:
-        set_prologues_counts(
-            iteration_result,
-            'expected_items_prologue',
-            tests_nums_prologues[plan_id],
-        )
-
-    obtained_result = obtained['result']
+    if plan_id in tests_nums_prologues:
+        # A prologue that has not passed makes its tests skip, unless it is
+        # still going in a run that is still going: it may yet pass, and its
+        # tests that have already run are counted as results
+        status = obtained_result['status']
+        still_going = status == 'INCOMPLETE' and run.finish is None
+        if status not in ['PASSED', 'FAKED'] and not still_going:
+            set_prologues_counts(
+                iteration_result,
+                'expected_items_prologue',
+                tests_nums_prologues[plan_id],
+            )
+        elif reimport:
+            # An earlier import of the run may have counted the tests the
+            # prologue would skip
+            clear_prologues_counts(iteration_result, 'expected_items_prologue')
 
     # An earlier import of the run may have had a different log, and its
     # result, verdicts and error must not stay next to the ones of this import.
