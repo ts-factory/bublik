@@ -265,6 +265,29 @@ def set_run_import_mode(run, import_mode):
     )
 
 
+def is_run_going(run):
+    """Whether a run is reported as going: it has not finished and has the running status."""
+    if run.finish:
+        return False
+    project_id = run.project.id
+    status_meta_name = ConfigServices.getattr_from_global(
+        GlobalConfigs.PER_CONF.name,
+        'RUN_STATUS_META',
+        project_id,
+    )
+    running = ConfigServices.getattr_from_global(
+        GlobalConfigs.PER_CONF.name,
+        'RUN_STATUS_RUNNING',
+        project_id,
+        default=run_status_default('RUN_STATUS_RUNNING'),
+    )
+    return MetaResult.objects.filter(
+        result=run,
+        meta__name=status_meta_name,
+        meta__value=running,
+    ).exists()
+
+
 def run_status_default(status_key):
     default_status = {
         'RUN_STATUS_RUNNING': RunStatus.RUNNING,
