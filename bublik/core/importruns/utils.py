@@ -72,6 +72,20 @@ def runtime(start_time):
     return (datetime.now() - start_time).total_seconds()
 
 
+def dump_start(data, length):
+    """
+    Return the JSON of data, cut once it is longer than length: the data may
+    be a whole run log, of which only the start is shown.
+    """
+    chunks, size = [], 0
+    for chunk in json.JSONEncoder(default=str).iterencode(data):
+        chunks.append(chunk)
+        size += len(chunk)
+        if size > length:
+            break
+    return ''.join(chunks)
+
+
 def describe_schema_error(error, data):
     """
     Return the debug details of a schema violation in import data: the message,
@@ -83,7 +97,8 @@ def describe_schema_error(error, data):
     for key in error.absolute_path:
         parent, node = node, node[key]
         if isinstance(node, dict) and node.get('type') in ('test', 'pkg', 'session'):
-            iteration.append(node.get('name') or node['type'])
+            # The data is invalid, so the name may be anything.
+            iteration.append(str(node.get('name') or node['type']))
             tin, element = node.get('tin'), ''
         elif isinstance(key, int):
             label = isinstance(node, dict) and (
@@ -99,5 +114,5 @@ def describe_schema_error(error, data):
     if element or not iteration:
         details.append(f'Element: {element.removeprefix(" > ") or "the whole data"}')
     shown = node if isinstance(node, (dict, list)) else parent
-    details.append(f'Data: {shorten(json.dumps(shown, default=str), 500, placeholder="...")}')
+    details.append(f'Data: {shorten(dump_start(shown, 1000), 500, placeholder="...")}')
     return details
