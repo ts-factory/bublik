@@ -4,23 +4,16 @@
 from __future__ import annotations
 
 from copy import deepcopy
-import json
 
 from pydantic import ValidationError
 import pytest
 
 from bublik.mcp.models import JsonLog, TimeStamp
 from bublik.mcp.processor import LogProcessor
-from bublik.mcp.tests.conftest import EXAMPLES_DIR
 
 
 NUMERIC_TIMESTAMP = 1705312800.0
 FORMATTED_NUMERIC_TIMESTAMP = '10:00:00.000'
-
-
-def _load_example_data() -> dict:
-    with open(EXAMPLES_DIR / 'comprehensive.json') as f:
-        return json.load(f)
 
 
 def _first_log_line(data: dict) -> dict:
@@ -33,12 +26,11 @@ def test_json_log_accepts_legacy_timestamp_object():
     assert TimeStamp.model_validate(timestamp).timestamp == timestamp['timestamp']
 
 
-def test_json_log_accepts_numeric_timestamp():
-    data = _load_example_data()
-    line = _first_log_line(data)
+def test_json_log_accepts_numeric_timestamp(log_data: dict):
+    line = _first_log_line(log_data)
     line['timestamp'] = NUMERIC_TIMESTAMP
 
-    log = JsonLog.model_validate(data)
+    log = JsonLog.model_validate(log_data)
     processor = LogProcessor(log)
     first_line = processor.flat_lines[0]
 
@@ -46,12 +38,11 @@ def test_json_log_accepts_numeric_timestamp():
     assert first_line.timestamp == FORMATTED_NUMERIC_TIMESTAMP
 
 
-def test_json_log_rejects_legacy_timestamp_object_without_formatted():
-    data = _load_example_data()
-    line = _first_log_line(data)
+def test_json_log_rejects_legacy_timestamp_object_without_formatted(log_data: dict):
+    line = _first_log_line(log_data)
     timestamp = deepcopy(line['timestamp'])
     del timestamp['formatted']
     line['timestamp'] = timestamp
 
     with pytest.raises(ValidationError):
-        JsonLog.model_validate(data)
+        JsonLog.model_validate(log_data)

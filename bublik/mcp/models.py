@@ -13,47 +13,47 @@ from pydantic import AnyUrl, BaseModel, ConfigDict, Field, RootModel
 MAX_PAIRS_TO_SHOW = 20
 
 
+class LogJsonModel(BaseModel):
+    """
+    Base of the JSON log models.
+
+    Unknown keys are dropped rather than rejected: the log format gains
+    optional fields over time, and a field this reader does not know yet
+    must not make the whole log unreadable.
+    """
+
+    model_config = ConfigDict(extra='ignore')
+
+
 class Version(Enum):
     v1 = 'v1'
 
 
-class LogPagination(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogPagination(LogJsonModel):
     cur_page: int
     pages_count: int
 
 
-class LogParameter(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogParameter(LogJsonModel):
     name: str
     value: str
 
 
-class LogAuthor(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogAuthor(LogJsonModel):
     email: str
 
 
-class LogDescription(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogDescription(LogJsonModel):
     url: AnyUrl
     text: str
 
 
-class LogVerdict(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogVerdict(LogJsonModel):
     verdict: str
     level: LogLevelSchema
 
 
-class LogArtifact(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogArtifact(LogJsonModel):
     level: LogLevelSchema
     artifact: str
 
@@ -71,9 +71,7 @@ class LogLevelSchema(RootModel[LogLevelEnum | str]):
     root: LogLevelEnum | str
 
 
-class LogEntityModel(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogEntityModel(LogJsonModel):
     id: str = Field(..., description='Test or package id')
     name: str = Field(..., description='Test or package name')
     entity: str = Field(..., description='Entity type')
@@ -88,9 +86,7 @@ class LogEntityModel(BaseModel):
     )
 
 
-class LogMeta(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogMeta(LogJsonModel):
     start: str = Field(..., description='date string')
     end: str = Field(..., description='date string')
     duration: str = Field(..., description='duration of the test')
@@ -109,41 +105,31 @@ class LogMeta(BaseModel):
     )
 
 
-class LogContentTextBlock(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogContentTextBlock(LogJsonModel):
     type: Literal['te-log-table-content-text'] = Field('te-log-table-content-text')
     content: str = Field(..., description='Text content')
 
 
-class LogContentMemoryDump(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogContentMemoryDump(LogJsonModel):
     type: Literal['te-log-table-content-memory-dump'] = Field(
         'te-log-table-content-memory-dump',
     )
     dump: list[list[str]] = Field(..., description='Array of arrays of strings')
 
 
-class LogContentFile(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogContentFile(LogJsonModel):
     type: Literal['te-log-table-content-file'] = Field('te-log-table-content-file')
     content: str = Field(..., description='Content string will display as preformatted text')
 
 
-class MeasurementEntry(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class MeasurementEntry(LogJsonModel):
     aggr: str
     value: float
     base_units: str
     multiplier: str
 
 
-class MeasurementResultEntry(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class MeasurementResultEntry(LogJsonModel):
     type: str
     description: str
     name: str | None = None
@@ -154,23 +140,17 @@ class ChartType(Enum):
     line_graph = 'line-graph'
 
 
-class AxisX(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class AxisX(LogJsonModel):
     type: str | None = None
     name: str | None = None
 
 
-class AxisYItem(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class AxisYItem(LogJsonModel):
     type: str
     name: str | None = None
 
 
-class MeasurementChartView(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class MeasurementChartView(LogJsonModel):
     name: str
     type: ChartType
     title: str
@@ -178,9 +158,7 @@ class MeasurementChartView(BaseModel):
     axis_y: list[AxisYItem] | None = None
 
 
-class LogContentMiChart(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogContentMiChart(LogJsonModel):
     type: Literal['measurement'] = Field('measurement')
     version: int
     tool: str
@@ -190,32 +168,24 @@ class LogContentMiChart(BaseModel):
     views: list[MeasurementChartView] = Field(..., description='Array of views')
 
 
-class LogContentMi(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogContentMi(LogJsonModel):
     type: Literal['te-log-table-content-mi'] = Field('te-log-table-content-mi')
     content: LogContentMiChart | dict[str, Any]
 
 
-class SnifferContentItem(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class SnifferContentItem(LogJsonModel):
     label: str
     content: list[str]
 
 
-class LogContentSnifferPacket(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogContentSnifferPacket(LogJsonModel):
     type: Literal['te-log-table-content-packet-sniffer'] = Field(
         'te-log-table-content-packet-sniffer',
     )
     content: list[SnifferContentItem]
 
 
-class TimeStamp(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class TimeStamp(LogJsonModel):
     timestamp: float = Field(..., description='Timestamp in seconds')
     formatted: str = Field(..., description='Formatted timestamp')
 
@@ -233,9 +203,7 @@ LogContent = Annotated[
 ]
 
 
-class LogTableData(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogTableData(LogJsonModel):
     line_number: int
     level: LogLevelSchema
     entity_name: str
@@ -251,24 +219,18 @@ class LogTableData(BaseModel):
 LogTableData.model_rebuild()
 
 
-class LogHeaderBlock(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogHeaderBlock(LogJsonModel):
     type: Literal['te-log-meta'] = Field('te-log-meta')
     entity_model: LogEntityModel
     meta: LogMeta = Field(..., description='Meta information')
 
 
-class LogEntityListBlock(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogEntityListBlock(LogJsonModel):
     type: Literal['te-log-entity-list'] = Field('te-log-entity-list')
     items: list[LogEntityModel]
 
 
-class LogTableBlock(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogTableBlock(LogJsonModel):
     type: Literal['te-log-table'] = Field('te-log-table')
     data: list[LogTableData]
 
@@ -279,9 +241,7 @@ LogBlock = Annotated[
 ]
 
 
-class LogPageBlock(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogPageBlock(LogJsonModel):
     type: Literal['te-log'] = Field('te-log')
     pagination: LogPagination | None = Field(
         None,
@@ -290,9 +250,7 @@ class LogPageBlock(BaseModel):
     content: list[LogBlock]
 
 
-class JsonLog(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class JsonLog(LogJsonModel):
     version: Version = Field(..., description='Version of the API used')
     root: list[LogPageBlock] = Field(..., description='Root entry for all block')
 
