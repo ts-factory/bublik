@@ -25,6 +25,7 @@ import pendulum
 from bublik import settings
 from bublik.core.exceptions import get_safe_error_message
 from bublik.core.importruns.stats import collect_import_stats
+from bublik.core.job_task import JobTaskExecutionService
 from bublik.core.logging import (
     continue_task_log,
     get_task_or_server_logger,
@@ -112,9 +113,7 @@ def task_started_handler(sender=None, task_id=None, **kwargs):
 @task_success.connect()
 def add_successful_import_task_event(sender=None, headers=None, body=None, **kwargs):
     task_id = sender.request.id
-    TaskExecution.objects.filter(task_id=task_id).update(
-        status=TaskExecution.StatusChoices.SUCCESS,
-    )
+    JobTaskExecutionService.set_task_succeeded(task_id)
 
     args = sender.request.args
     job_id = args[1] if args else None
@@ -142,8 +141,10 @@ def add_successful_import_task_event(sender=None, headers=None, body=None, **kwa
 @task_failure.connect()
 def add_failed_import_task_event(sender=None, headers=None, body=None, **kwargs):
     task_id = sender.request.id
-    TaskExecution.objects.filter(task_id=task_id).update(
-        status=TaskExecution.StatusChoices.FAILURE,
+    exception = kwargs['exception']
+    JobTaskExecutionService.set_task_failed(
+        task_id,
+        run_completed=getattr(exception, 'run_completed', None),
     )
 
     args = sender.request.args
@@ -155,7 +156,6 @@ def add_failed_import_task_event(sender=None, headers=None, body=None, **kwargs)
         run_source_url=url,
     )
 
-    exception = kwargs['exception']
     error_data = getattr(exception, 'message', type(exception).__name__)
     msg = ' '.join(
         filter(
@@ -185,6 +185,7 @@ def add_revoked_import_task_event(sender=None, request=None, terminated=None, **
             status__in=[
                 TaskExecution.StatusChoices.SUCCESS,
                 TaskExecution.StatusChoices.FAILURE,
+                TaskExecution.StatusChoices.WAITING,
             ],
         )
         .update(
@@ -284,6 +285,7 @@ def importruns(  # noqa: PLR0913
     from bublik.core.importruns.import_run import import_run  # noqa: PLC0415
 
     retrying = False
+    stats = None
     try:
         # The worker forgets revoked tasks on restart, so the revocation
         # of a queued task is also checked in the database
@@ -376,6 +378,9 @@ def importruns(  # noqa: PLR0913
             )
             retrying = True
             raise self.retry(exc=e, countdown=delay) from e
+
+        # Whether more of the run is to be imported after the failure
+        e.run_completed = stats.run_completed if stats is not None else None
 
         error_data = get_safe_error_message(e)
         logger.error(

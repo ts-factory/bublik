@@ -47,11 +47,21 @@ class IncompleteRunTimeoutTest(TestCase):
             url=job.url,
             run=self.run_row,
         )
+        return task_execution
 
     def test_run_not_imported_for_long_is_interrupted(self):
         self._imported(hours_ago=TIMEOUT_HOURS + 1)
         assert check_incomplete_run_timeout(self.run_row)
         assert get_run_status(self.run_row) == RunStatus.INTERRUPTED
+
+    def test_imports_of_interrupted_run_stop_waiting(self):
+        task_execution = self._imported(
+            hours_ago=TIMEOUT_HOURS + 1,
+            status=models.TaskExecution.StatusChoices.WAITING,
+        )
+        assert check_incomplete_run_timeout(self.run_row)
+        task_execution.refresh_from_db()
+        assert task_execution.status == models.TaskExecution.StatusChoices.SUCCESS
 
     def test_run_imported_lately_is_going(self):
         self._imported(hours_ago=TIMEOUT_HOURS + 1)

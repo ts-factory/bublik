@@ -8,6 +8,7 @@ from django.utils import timezone
 
 from bublik.core.config.services import ConfigServices
 from bublik.core.importruns import ImportMode
+from bublik.core.job_task import JobTaskExecutionService
 from bublik.core.logging import get_task_or_server_logger
 from bublik.core.run.objects import is_run_going, set_run_status
 from bublik.data.models import GlobalConfigs, JobTaskExecutionResult, TaskExecution
@@ -18,7 +19,8 @@ def check_incomplete_run_timeout(run):
     Take a run imported while it was going as interrupted once it has not been
     imported again for INCOMPLETE_RUN_TIMEOUT hours, as nothing publishes its
     logs any more. Only its status is set, so that a later import of the
-    complete run is still taken. Return whether the run is taken as interrupted.
+    complete run is still taken, and its imports no longer wait for the rest
+    of it. Return whether the run is taken as interrupted.
     """
     if run.import_mode != ImportMode.SOURCE or not is_run_going(run):
         return False
@@ -41,4 +43,5 @@ def check_incomplete_run_timeout(run):
         'so it is taken as interrupted',
     )
     set_run_status(run, 'RUN_STATUS_INTERRUPTED')
+    JobTaskExecutionService.stop_waiting_imports(run.id)
     return True
