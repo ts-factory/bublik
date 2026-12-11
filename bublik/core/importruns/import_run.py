@@ -28,6 +28,7 @@ from bublik.core.exceptions import (
 )
 from bublik.core.importruns import categorization, extract_logs_base
 from bublik.core.importruns.source import incremental_import
+from bublik.core.importruns.stats import current_stats
 from bublik.core.importruns.telog import JSONLog
 from bublik.core.importruns.utils import MeasureTime, describe_schema_error, runtime
 from bublik.core.logging import get_task_or_server_logger, settle_task_log
@@ -297,6 +298,7 @@ def import_run(  # noqa: C901
             # Always count Logs without meta_data.json as completed
             run_completed = True
 
+        current_stats().run_completed = run_completed
         # An import that continues an earlier one is logged in full if it is
         # the import of the complete run
         settle_task_log(final=run_completed)

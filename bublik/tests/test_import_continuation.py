@@ -11,7 +11,7 @@ from django.utils import timezone
 from bublik.core.importruns import import_run
 from bublik.core.importruns.source import run_traversal
 from bublik.core.job_task import JobTaskExecutionService
-from bublik.core.run.objects import set_import_id
+from bublik.core.run.objects import set_import_id, set_run_status
 from bublik.data import models
 from bublik.tests import classification_data as data
 
@@ -26,7 +26,7 @@ IMPORTRUNS_PARAMS = {
 }
 
 
-def import_task(status, url=URL):
+def import_task(status, url=URL, run=None):
     """An import task of the run at the URL in a job of its own."""
     job = models.ImportJob.objects.create(
         name=models.Job.NameChoices.IMPORTRUNS,
@@ -38,6 +38,7 @@ def import_task(status, url=URL):
         job=job,
         task_execution=task_execution,
         url=url,
+        run=run,
     )
 
 
@@ -97,6 +98,15 @@ class ContinueImportTest(TestCase):
 
     def test_running_task_is_the_one_to_import(self):
         self._assert_not_scheduled(models.TaskExecution.StatusChoices.RUNNING)
+
+    def test_waiting_task_is_replaced_in_its_row(self):
+        job_task = import_task(models.TaskExecution.StatusChoices.WAITING)
+        earlier = job_task.task_execution
+
+        reply = self._continue(job_task)
+
+        assert reply['job_tasks_data'][0]['celery_task_id'] != str(earlier.task_id)
+        self.apply_async.assert_called_once()
 
     def test_finished_task_is_replaced_in_its_row(self):
         job_task = import_task(models.TaskExecution.StatusChoices.FAILURE)
@@ -173,6 +183,149 @@ class TaskStartTest(TestCase):
     def test_earlier_start_is_kept(self):
         started_at = timezone.now() - timedelta(hours=1)
         assert self._started(started_at) == started_at
+
+
+@data.isolated_caches
+class TaskSucceededTest(TestCase):
+    """An import of a run that is still going waits for the rest of it."""
+
+    def setUp(self):
+        self.run_row = data.run(models.Project.objects.create(name='proj'))
+
+    def _going(self):
+        self.run_row.finish = None
+        self.run_row.save()
+        set_run_status(self.run_row, 'RUN_STATUS_RUNNING')
+
+    def _succeeded(self, job_task):
+        JobTaskExecutionService.set_task_succeeded(job_task.task_execution.task_id)
+        job_task.task_execution.refresh_from_db()
+        return job_task.task_execution.status
+
+    def test_import_of_going_run_waits(self):
+        self._going()
+        job_task = import_task(models.TaskExecution.StatusChoices.RUNNING, run=self.run_row)
+        assert self._succeeded(job_task) == models.TaskExecution.StatusChoices.WAITING
+
+    def test_import_of_incomplete_run_not_going_succeeds(self):
+        self._going()
+        set_run_status(self.run_row, 'RUN_STATUS_DONE')
+        waiting = import_task(models.TaskExecution.StatusChoices.WAITING, run=self.run_row)
+        job_task = import_task(models.TaskExecution.StatusChoices.RUNNING, run=self.run_row)
+        assert self._succeeded(job_task) == models.TaskExecution.StatusChoices.SUCCESS
+        waiting.task_execution.refresh_from_db()
+        assert waiting.task_execution.status == models.TaskExecution.StatusChoices.SUCCESS
+
+    def test_import_of_complete_run_stops_waiting(self):
+        waiting = import_task(models.TaskExecution.StatusChoices.WAITING, run=self.run_row)
+        job_task = import_task(models.TaskExecution.StatusChoices.RUNNING, run=self.run_row)
+        assert self._succeeded(job_task) == models.TaskExecution.StatusChoices.SUCCESS
+        waiting.task_execution.refresh_from_db()
+        assert waiting.task_execution.status == models.TaskExecution.StatusChoices.SUCCESS
+
+    def test_task_without_run_succeeds(self):
+        job_task = import_task(models.TaskExecution.StatusChoices.RUNNING)
+        assert self._succeeded(job_task) == models.TaskExecution.StatusChoices.SUCCESS
+
+
+@data.isolated_caches
+class TaskFailedTest(TestCase):
+    """A failed import of a run that is still going waits for the rest of it."""
+
+    def setUp(self):
+        self.run_row = data.run(models.Project.objects.create(name='proj'))
+        self.run_row.finish = None
+        self.run_row.save()
+        set_run_status(self.run_row, 'RUN_STATUS_RUNNING')
+
+    def _failed(self, job_task, run_completed=None):
+        JobTaskExecutionService.set_task_failed(
+            job_task.task_execution.task_id,
+            run_completed=run_completed,
+        )
+        job_task.task_execution.refresh_from_db()
+        return job_task.task_execution.status
+
+    def test_import_of_going_run_waits(self):
+        job_task = import_task(models.TaskExecution.StatusChoices.RUNNING, run=self.run_row)
+        assert self._failed(job_task) == models.TaskExecution.StatusChoices.WAITING
+
+    def test_import_that_has_found_run_complete_fails(self):
+        job_task = import_task(models.TaskExecution.StatusChoices.RUNNING, run=self.run_row)
+        assert (
+            self._failed(job_task, run_completed=True)
+            == models.TaskExecution.StatusChoices.FAILURE
+        )
+
+    def test_import_of_complete_run_fails(self):
+        self.run_row.finish = timezone.now()
+        self.run_row.save()
+        job_task = import_task(models.TaskExecution.StatusChoices.RUNNING, run=self.run_row)
+        assert self._failed(job_task) == models.TaskExecution.StatusChoices.FAILURE
+
+    def test_task_without_run_fails(self):
+        job_task = import_task(models.TaskExecution.StatusChoices.RUNNING)
+        assert self._failed(job_task) == models.TaskExecution.StatusChoices.FAILURE
+
+
+@data.isolated_caches
+class StopWaitingImportsTest(TestCase):
+    """A waiting import ends as its last attempt did."""
+
+    def setUp(self):
+        self.run_row = data.run(models.Project.objects.create(name='proj'))
+
+    def _waiting(self, *attempt_ends):
+        job_task = import_task(models.TaskExecution.StatusChoices.WAITING, run=self.run_row)
+        for end in attempt_ends:
+            for msg in ('started import', f'{end} import'):
+                models.EventLog.objects.create(
+                    facility=models.EventLog.FacilityChoices.IMPORTRUNS,
+                    severity=models.EventLog.SeverityChoices.INFO,
+                    msg=f'{msg} {URL} -- Celery task ID {job_task.task_execution.task_id}',
+                    job_task_execution=job_task,
+                )
+        return job_task
+
+    def _status(self, job_task):
+        job_task.task_execution.refresh_from_db()
+        return job_task.task_execution.status
+
+    def test_import_whose_last_attempt_succeeded_succeeds(self):
+        job_task = self._waiting('failed', 'successful')
+        JobTaskExecutionService.stop_waiting_imports(self.run_row.id)
+        assert self._status(job_task) == models.TaskExecution.StatusChoices.SUCCESS
+
+    def test_import_whose_last_attempt_failed_fails(self):
+        job_task = self._waiting('successful', 'failed')
+        JobTaskExecutionService.stop_waiting_imports(self.run_row.id)
+        assert self._status(job_task) == models.TaskExecution.StatusChoices.FAILURE
+
+
+class ExtractErrorTest(TestCase):
+    """The error shown for a task is that of its last attempt."""
+
+    @staticmethod
+    def _events(*msgs):
+        return [{'msg': msg} for msg in msgs]
+
+    def test_error_of_last_attempt(self):
+        events = self._events(
+            'started import u -- Celery task ID 1',
+            'failed import u -- Celery task ID 1 -- Error: first -- runtime: 1 sec',
+            'started import u -- Celery task ID 2',
+            'failed import u -- Celery task ID 2 -- Error: second -- runtime: 1 sec',
+        )
+        assert JobTaskExecutionService._extract_error(events) == 'second'
+
+    def test_no_error_after_successful_attempt(self):
+        events = self._events(
+            'started import u -- Celery task ID 1',
+            'failed import u -- Celery task ID 1 -- Error: first -- runtime: 1 sec',
+            'started import u -- Celery task ID 2',
+            'successful import u -- run_id=1 -- Celery task ID 2 -- runtime: 1 sec',
+        )
+        assert JobTaskExecutionService._extract_error(events) is None
 
 
 @data.isolated_caches

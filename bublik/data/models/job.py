@@ -75,6 +75,20 @@ class TaskExecution(models.Model):
         SUCCESS = 'SUCCESS'
         FAILURE = 'FAILURE'
         REVOKED = 'REVOKED'
+        # An import that has imported a run partially, while the run was going,
+        # and waits for the import of the rest of it
+        WAITING = 'WAITING'
+        # An import that waited for the rest of a run that has been taken as
+        # interrupted, so that the import of the run has not been completed
+        INTERRUPTED = 'INTERRUPTED'
+
+    # The statuses of a task whose last attempt may have failed, so that its
+    # error is shown
+    ERROR_STATUSES = (
+        StatusChoices.FAILURE,
+        StatusChoices.WAITING,
+        StatusChoices.INTERRUPTED,
+    )
 
     # The statuses of a task that is queued or running
     UNFINISHED_STATUSES = (StatusChoices.RECEIVED, StatusChoices.RUNNING)

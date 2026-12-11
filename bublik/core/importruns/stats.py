@@ -22,6 +22,8 @@ class ImportStats:
     def __init__(self) -> None:
         self.counts: Counter = Counter()
         self._durations: defaultdict[str, float] = defaultdict(float)
+        # Whether the run is complete, once the import has found it out
+        self.run_completed: bool | None = None
 
     def incr(self, key: str, n: int = 1):
         self.counts[key] += n
