@@ -29,6 +29,7 @@ from bublik.core.mail import (
     send_verification_link_mail,
 )
 from bublik.core.shortcuts import build_absolute_uri
+from bublik.core.user_preferences import UserPreferencesService
 from bublik.data.models import User, UserStatus
 from bublik.data.serializers import (
     LoginSerializer,
@@ -47,6 +48,10 @@ from bublik.interfaces.api_v2.auth.schemas import (
     profile_viewset_schema,
     registration_viewset_schema,
     session_viewset_schema,
+)
+from bublik.interfaces.api_v2.auth.serializers import (
+    UserPreferencesPatchRequestSerializer,
+    UserPreferencesSerializer,
 )
 
 
@@ -341,6 +346,27 @@ class ProfileViewSet(GenericViewSet):
         # update user
         updated_user = serializer.save()
         return Response(UserSerializer(updated_user).data)
+
+    @auth_required(as_admin=False)
+    @action(detail=False, methods=['get', 'patch'])
+    def preferences(self, request):
+        user = self.get_object()
+        # One scope per request: the client layers a project's over the rest.
+        # An empty `project` is no project, not one that is not found.
+        project_id = request.query_params.get('project') or None
+
+        if request.method == 'PATCH':
+            serializer = UserPreferencesPatchRequestSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            preferences = UserPreferencesService.patch(
+                user,
+                serializer.validated_data['ui'],
+                project_id=project_id,
+            )
+        else:
+            preferences = UserPreferencesService.get(user, project_id=project_id)
+
+        return Response(UserPreferencesSerializer(preferences).data)
 
 
 @admin_viewset_schema

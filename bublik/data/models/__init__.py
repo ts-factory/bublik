@@ -73,6 +73,7 @@ from .result import (
     TestIterationResult,
 )
 from .user import User, UserManager, UserRoles, UserStatus
+from .user_preferences import UserPreferences
 from .user_token import (
     TOKEN_PREFIX,
     TokenErrorReason,
@@ -132,6 +133,7 @@ __all__ = [
     'TokenStatus',
     'User',
     'UserManager',
+    'UserPreferences',
     'UserRoles',
     'UserStatus',
     'UserToken',
