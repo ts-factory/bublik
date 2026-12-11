@@ -7,6 +7,7 @@ from django.core.management import call_command
 from django.db import transaction
 
 from bublik.core.datetime_formatting import get_run_tz, to_db_format, utc_ts_to_dt
+from bublik.core.exceptions import RunImportedLiveError
 from bublik.core.importruns import ImportMode, identify_run
 from bublik.core.importruns.live.plan_tracking import PlanItem
 from bublik.core.importruns.milog import HandlerArtifacts
@@ -21,6 +22,7 @@ from bublik.core.run.objects import (
     add_requirements,
     add_tags,
     add_test,
+    clear_prologues_counts,
     clear_run_count,
     del_blank_iteration_results,
     get_expectation,
@@ -106,19 +108,25 @@ def handle_iteration(  # noqa: PLR0913, PLR0917
     )
 
     obtained = data['obtained']
+    obtained_result = obtained['result']
 
     plan_id = data['plan_id']
-    if plan_id in tests_nums_prologues and obtained['result']['status'] not in [
-        'PASSED',
-        'FAKED',
-    ]:
-        set_prologues_counts(
-            iteration_result,
-            'expected_items_prologue',
-            tests_nums_prologues[plan_id],
-        )
-
-    obtained_result = obtained['result']
+    if plan_id in tests_nums_prologues:
+        # A prologue that has not passed makes its tests skip, unless it is
+        # still going in a run that is still going: it may yet pass, and its
+        # tests that have already run are counted as results
+        status = obtained_result['status']
+        still_going = status == 'INCOMPLETE' and run.finish is None
+        if status not in ['PASSED', 'FAKED'] and not still_going:
+            set_prologues_counts(
+                iteration_result,
+                'expected_items_prologue',
+                tests_nums_prologues[plan_id],
+            )
+        elif reimport:
+            # An earlier import of the run may have counted the tests the
+            # prologue would skip
+            clear_prologues_counts(iteration_result, 'expected_items_prologue')
 
     # An earlier import of the run may have had a different log, and its
     # result, verdicts and error must not stay next to the ones of this import.
@@ -218,10 +226,20 @@ def incremental_import(run_log, project_id, meta_data, run_completed, force):
     if run_id:
         run = TestIterationResult.objects.get(id=run_id)
         was_online = run.import_mode == ImportMode.LIVE
+        # The results of a run imported live come from the live import, and
+        # an import of its incomplete logs would switch the run from it
+        if was_online and not run_completed and not force:
+            msg = (
+                f'run {run_id} is imported live, so its logs can only be imported '
+                'once the run is complete, or forcibly'
+            )
+            raise RunImportedLiveError(message=msg)
         # It's always OK to add to imports that were originally online
         if run.finish and not was_online and not force:
             return run, False
         if run_completed:
+            if run.finish is None:
+                logger.info('this is the final import of the run')
             run.start = run_start
             run.finish = run_finish
             run.project_id = project_id

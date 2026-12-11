@@ -15,7 +15,7 @@ from rest_framework.viewsets import ViewSet
 
 from bublik.core.cache import RunCache
 from bublik.core.importruns.live.context import LiveLogContext, LiveLogError
-from bublik.core.importruns.source.run_traversal import schedule_runs
+from bublik.core.importruns.source.run_traversal import continue_import, schedule_runs
 from bublik.core.job_task import JobTaskExecutionService
 from bublik.core.logging import get_task_or_server_logger
 from bublik.core.shortcuts import get_current_scheme_host_prefix
@@ -47,6 +47,21 @@ class ImportrunsViewSet(ViewSet):
         serializer.is_valid(raise_exception=True)
 
         url = serializer.validated_data['url']
+
+        job_task = JobTaskExecutionService.get_import_to_continue(
+            serializer.validated_data.get('continue_task'),
+            url,
+        )
+        if job_task is not None:
+            return Response(
+                data=continue_import(
+                    request=request,
+                    requesting_host=get_current_scheme_host_prefix(request),
+                    job_task=job_task,
+                    **serializer.to_importruns_params(),
+                ),
+            )
+
         import_job = create_import_job(url)
 
         try:

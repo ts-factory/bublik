@@ -22,17 +22,19 @@ from bublik.core.exceptions import (
     ImportrunsError,
     InvalidImportDataError,
     RunAlreadyExistsError,
+    RunImportedLiveError,
     RunOutsidePeriodError,
     get_safe_error_message,
 )
 from bublik.core.importruns import categorization, extract_logs_base
 from bublik.core.importruns.source import incremental_import
+from bublik.core.importruns.stats import current_stats
 from bublik.core.importruns.telog import JSONLog
 from bublik.core.importruns.utils import MeasureTime, describe_schema_error, runtime
-from bublik.core.logging import get_task_or_server_logger
+from bublik.core.logging import get_task_or_server_logger, settle_task_log
 from bublik.core.run.actions import prepare_cache_for_completed_run
 from bublik.core.run.metadata import MetaData
-from bublik.core.run.objects import add_import_id, add_run_log
+from bublik.core.run.objects import add_run_log, set_import_id
 from bublik.core.url import save_url_to_dir
 from bublik.core.utils import create_event, get_import_job_task
 from bublik.data.models import EventLog, GlobalConfigs, JobTaskExecutionResult, Project
@@ -67,10 +69,13 @@ def with_import_events(func):
 
         # An import task whose worker process is lost is queued again
         # (see the importruns task), so each attempt starts here, and those
-        # interrupted have neither succeeded nor failed
+        # interrupted have neither succeeded nor failed. Only the attempts of
+        # this task count, as the imports of a run that continue one another
+        # share its job task
         events = EventLog.objects.filter(
             job_task_execution=job_task_execution,
             facility=EventLog.FacilityChoices.IMPORTRUNS,
+            msg__contains=task_msg,
         )
         previous_attempts = (
             events.filter(msg__startswith='started import ').count()
@@ -114,7 +119,10 @@ def with_import_events(func):
             debug_details.append(f'Run source URL: {run_source_url}')
             e.debug_details = debug_details
 
-            is_warning_error = isinstance(e, (RunOutsidePeriodError, RunAlreadyExistsError))
+            is_warning_error = isinstance(
+                e,
+                (RunOutsidePeriodError, RunAlreadyExistsError, RunImportedLiveError),
+            )
             error_data = get_safe_error_message(e)
             create_event(
                 facility=EventLog.FacilityChoices.IMPORTRUNS,
@@ -290,6 +298,11 @@ def import_run(  # noqa: C901
             # Always count Logs without meta_data.json as completed
             run_completed = True
 
+        current_stats().run_completed = run_completed
+        # An import that continues an earlier one is logged in full if it is
+        # the import of the complete run
+        settle_task_log(final=run_completed)
+
         # Import run incrementally. The logs link is added in the same transaction,
         # as force import removes it along with other metas missing from metadata.
         with transaction.atomic():
@@ -301,7 +314,7 @@ def import_run(  # noqa: C901
                 force,
             )
             if created:
-                add_import_id(run, task_id)
+                set_import_id(run, task_id)
                 add_run_log(run, suffix_url, logs_base)
 
         JobTaskExecutionResult.objects.filter(

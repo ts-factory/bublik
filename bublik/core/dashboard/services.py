@@ -12,6 +12,7 @@ from bublik.core.config.services import ConfigServices
 from bublik.core.datetime_formatting import date_str_to_db
 from bublik.core.exceptions import UnprocessableEntityError
 from bublik.core.importruns.live.check import livelog_check_run_timeout
+from bublik.core.importruns.source.check import check_incomplete_run_timeout
 from bublik.core.run.stats import (
     get_run_conclusion,
     get_run_stats,
@@ -203,6 +204,7 @@ class DashboardService:
         """
 
         livelog_check_run_timeout(run)
+        check_incomplete_run_timeout(run)
 
         # Try cache first
         cache = RunCache.by_obj(run, 'dashboard-v2')

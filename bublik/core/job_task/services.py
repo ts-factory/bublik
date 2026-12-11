@@ -13,7 +13,9 @@ from django.db.models import DurationField, ExpressionWrapper, F
 from django.db.models.functions import Coalesce, JSONObject, Now
 
 from bublik.core.exceptions import BublikAPIError, NotFoundError
+from bublik.core.run.objects import is_run_going
 from bublik.data.models import (
+    EventLog,
     Job,
     JobTaskExecutionResult,
     TaskExecution,
@@ -50,6 +52,100 @@ class TaskSummary:
 
 class JobTaskExecutionService:
     @staticmethod
+    def get_import_to_continue(task_id: UUID | None, url: str) -> JobTaskExecutionResult | None:
+        """
+        Find the import of a run that a new import of it continues: the one
+        whose task has the passed Celery task ID and whose run source URL is
+        the passed one. The run source URLs of imports end with a slash, as
+        the URLs to import are given one when they are processed.
+        """
+        if task_id is None:
+            return None
+        return (
+            JobTaskExecutionResult.objects.filter(
+                job__name=Job.NameChoices.IMPORTRUNS,
+                task_execution__task_id=task_id,
+                url=url if url.endswith('/') else f'{url}/',
+            )
+            .select_related('task_execution')
+            .first()
+        )
+
+    @staticmethod
+    def _imported_run(task_id):
+        """The run an import task has imported, if any."""
+        job_task = (
+            JobTaskExecutionResult.objects.filter(task_execution__task_id=task_id)
+            .exclude(run=None)
+            .select_related('run__project')
+            .first()
+        )
+        return job_task.run if job_task is not None else None
+
+    @staticmethod
+    def set_task_succeeded(task_id) -> None:
+        """
+        Record that a task has finished successfully. An import of a run that
+        is still going waits for the import of the rest of the run, and once
+        the run is not going any more, no import of it waits.
+        """
+        run = JobTaskExecutionService._imported_run(task_id)
+        status = TaskExecution.StatusChoices.SUCCESS
+        if run is not None:
+            if is_run_going(run):
+                status = TaskExecution.StatusChoices.WAITING
+            else:
+                JobTaskExecutionService.stop_waiting_imports(run.id)
+        TaskExecution.objects.filter(task_id=task_id).update(status=status)
+
+    @staticmethod
+    def set_task_failed(task_id, *, run_completed=None) -> None:
+        """
+        Record that a task has failed. An import of a run that is still going
+        waits for the import of the rest of the run, as more of it is to come,
+        unless the failed attempt has found the run complete.
+        """
+        run = JobTaskExecutionService._imported_run(task_id)
+        status = TaskExecution.StatusChoices.FAILURE
+        if not run_completed and run is not None and is_run_going(run):
+            status = TaskExecution.StatusChoices.WAITING
+        TaskExecution.objects.filter(task_id=task_id).update(status=status)
+
+    @staticmethod
+    def stop_waiting_imports(run_id) -> None:
+        """
+        End the imports of a run that wait for the rest of it, as there is
+        nothing more to import: each ends as its last attempt did.
+        """
+        waiting = JobTaskExecutionResult.objects.filter(
+            run_id=run_id,
+            task_execution__status=TaskExecution.StatusChoices.WAITING,
+        )
+        for job_task in waiting:
+            TaskExecution.objects.filter(id=job_task.task_execution_id).update(
+                status=(
+                    TaskExecution.StatusChoices.FAILURE
+                    if JobTaskExecutionService._last_attempt_failed(job_task)
+                    else TaskExecution.StatusChoices.SUCCESS
+                ),
+            )
+
+    @staticmethod
+    def _last_attempt_failed(job_task) -> bool:
+        """Whether the last finished attempt of an import has failed."""
+        last_end = (
+            EventLog.objects.filter(
+                job_task_execution=job_task,
+                facility=EventLog.FacilityChoices.IMPORTRUNS,
+            )
+            .filter(msg__regex=r'^(successful|failed) import ')
+            .order_by('-id')
+            .values_list('msg', flat=True)
+            .first()
+        )
+        return last_end is not None and last_end.startswith('failed import ')
+
+    @staticmethod
     def list_job_task_queryset():
         return JobTaskExecutionResult.objects.filter(
             job__name=Job.NameChoices.IMPORTRUNS,
@@ -63,17 +159,25 @@ class JobTaskExecutionService:
     @staticmethod
     def _extract_error(event_logs: list[dict]) -> str | None:
         """
-        Extract error message from event logs if present.
+        Extract error message of the last attempt of a task from event logs
+        if present.
 
         Args:
-            event_logs: List of event log dicts with 'msg' key
+            event_logs: List of event log dicts with 'msg' key, in time order
 
         Returns:
             Extracted error string, or None
         """
+        attempt_starts = [
+            i
+            for i, event_log in enumerate(event_logs)
+            if (event_log.get('msg') or '').startswith('started import ')
+        ]
+        last_attempt = event_logs[attempt_starts[-1] :] if attempt_starts else event_logs
+
         pattern = r'--\s*Error:\s*(.*?)(?:\s*--|$)'
-        for event_log in event_logs:
-            msg = event_log.get('msg', '')
+        for event_log in last_attempt:
+            msg = event_log.get('msg') or ''
             if m := re.search(pattern, msg):
                 return m.group(1)
         return None
@@ -167,7 +271,9 @@ class JobTaskExecutionService:
                 **tr,
                 error_msg=(
                     JobTaskExecutionService._extract_error(tr['event_logs'])
-                    if tr['status'] == TaskExecution.StatusChoices.FAILURE
+                    # An import waiting for the rest of its run may have
+                    # failed in its last attempt
+                    if tr['status'] in TaskExecution.ERROR_STATUSES
                     else None
                 ),
             )
@@ -195,12 +301,7 @@ class JobTaskExecutionService:
             msg = "Import task corresponding to the passed ID doesn't exist"
             raise NotFoundError(msg)
 
-        unfinished_tasks = import_tasks.filter(
-            status__in=[
-                TaskExecution.StatusChoices.RECEIVED,
-                TaskExecution.StatusChoices.RUNNING,
-            ],
-        )
+        unfinished_tasks = import_tasks.filter(status__in=TaskExecution.UNFINISHED_STATUSES)
         if not unfinished_tasks.exists():
             msg = 'Import task has already finished'
             raise BublikAPIError(msg)

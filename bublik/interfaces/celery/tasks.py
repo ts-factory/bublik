@@ -18,11 +18,20 @@ from celery.signals import (
 )
 from django.core.management import call_command
 from django.db import InterfaceError, OperationalError
+from django.db.models import DateTimeField, F, Value
+from django.db.models.functions import Coalesce
 import pendulum
 
 from bublik import settings
 from bublik.core.exceptions import get_safe_error_message
-from bublik.core.logging import get_task_or_server_logger, parse_log
+from bublik.core.importruns.stats import collect_import_stats
+from bublik.core.job_task import JobTaskExecutionService
+from bublik.core.logging import (
+    continue_task_log,
+    get_task_or_server_logger,
+    parse_log,
+    settle_task_log,
+)
 from bublik.core.mail import send_importruns_failed_mail
 from bublik.core.utils import create_event, get_import_job_task
 from bublik.data.models import EventLog, Project, TaskExecution, TestIterationResult
@@ -88,20 +97,23 @@ def add_started_import_task_event(sender=None, request=None, headers=None, body=
 
 @task_prerun.connect()
 def task_started_handler(sender=None, task_id=None, **kwargs):
+    # A task keeps the start of its first attempt, and one continuing an
+    # earlier import the start of that import (see continue_import)
     TaskExecution.objects.filter(task_id=task_id).exclude(
         status=TaskExecution.StatusChoices.REVOKED,
     ).update(
         status=TaskExecution.StatusChoices.RUNNING,
-        started_at=datetime.now(),
+        started_at=Coalesce(
+            F('started_at'),
+            Value(datetime.now(), output_field=DateTimeField()),
+        ),
     )
 
 
 @task_success.connect()
 def add_successful_import_task_event(sender=None, headers=None, body=None, **kwargs):
     task_id = sender.request.id
-    TaskExecution.objects.filter(task_id=task_id).update(
-        status=TaskExecution.StatusChoices.SUCCESS,
-    )
+    JobTaskExecutionService.set_task_succeeded(task_id)
 
     args = sender.request.args
     job_id = args[1] if args else None
@@ -129,8 +141,10 @@ def add_successful_import_task_event(sender=None, headers=None, body=None, **kwa
 @task_failure.connect()
 def add_failed_import_task_event(sender=None, headers=None, body=None, **kwargs):
     task_id = sender.request.id
-    TaskExecution.objects.filter(task_id=task_id).update(
-        status=TaskExecution.StatusChoices.FAILURE,
+    exception = kwargs['exception']
+    JobTaskExecutionService.set_task_failed(
+        task_id,
+        run_completed=getattr(exception, 'run_completed', None),
     )
 
     args = sender.request.args
@@ -142,7 +156,6 @@ def add_failed_import_task_event(sender=None, headers=None, body=None, **kwargs)
         run_source_url=url,
     )
 
-    exception = kwargs['exception']
     error_data = getattr(exception, 'message', type(exception).__name__)
     msg = ' '.join(
         filter(
@@ -172,6 +185,7 @@ def add_revoked_import_task_event(sender=None, request=None, terminated=None, **
             status__in=[
                 TaskExecution.StatusChoices.SUCCESS,
                 TaskExecution.StatusChoices.FAILURE,
+                TaskExecution.StatusChoices.WAITING,
             ],
         )
         .update(
@@ -239,7 +253,7 @@ def is_database_connection_lost(error: BaseException) -> bool:
 
 
 @app.task(bind=True, name='import', acks_late=True, reject_on_worker_lost=True)
-def importruns(
+def importruns(  # noqa: PLR0913
     self,
     requesting_host,
     job_id,
@@ -248,17 +262,30 @@ def importruns(
     date_from,
     date_to,
     force,
+    *,
+    continued_task=None,
 ):
     task_id = self.request.id
     os.environ['TASK_ID'] = task_id
 
+    # An import that continues an earlier one logs into the log of that import
+    number = continue_task_log(task_id, continued_task) if continued_task else None
+
     logger = get_task_or_server_logger()
     logpath = logger.handlers[0].logpath
+    log_offset = os.path.getsize(logpath) if number else 0
+    start_time = datetime.now()
+    if number:
+        logger.info(
+            f'incremental import {number} (task {task_id}) is started',
+            extra={'incremental': True},
+        )
 
     # To avoid cyclic dependency between importruns.py and this module
     from bublik.core.importruns.import_run import import_run  # noqa: PLC0415
 
     retrying = False
+    stats = None
     try:
         # The worker forgets revoked tasks on restart, so the revocation
         # of a queued task is also checked in the database
@@ -289,43 +316,53 @@ def importruns(
         logger.info(f'[URL]:  {run_source_url}')
         logger.info(f'[RUN]:  curl {query_url}')
 
-        import_run(
-            job_id=job_id,
-            task_id=task_id,
-            run_source_url=run_source_url,
-            project_name=project_name,
-            date_from=(
-                pendulum.instance(
-                    datetime.combine(
-                        pendulum.parse(date_from).date(),
-                        datetime.min.time(),
-                    ),
-                )
-                if date_from
-                else pendulum.instance(
-                    datetime.combine(
-                        datetime.min.date(),
-                        datetime.min.time(),
-                    ),
-                )
-            ),
-            date_to=(
-                pendulum.instance(
-                    datetime.combine(
-                        pendulum.parse(date_to).date(),
-                        datetime.max.time(),
-                    ),
-                )
-                if date_to
-                else pendulum.instance(
-                    datetime.combine(
-                        datetime.max.date(),
-                        datetime.max.time(),
-                    ),
-                )
-            ),
-            force=force,
-        )
+        with collect_import_stats() as stats:
+            import_run(
+                job_id=job_id,
+                task_id=task_id,
+                run_source_url=run_source_url,
+                project_name=project_name,
+                date_from=(
+                    pendulum.instance(
+                        datetime.combine(
+                            pendulum.parse(date_from).date(),
+                            datetime.min.time(),
+                        ),
+                    )
+                    if date_from
+                    else pendulum.instance(
+                        datetime.combine(
+                            datetime.min.date(),
+                            datetime.min.time(),
+                        ),
+                    )
+                ),
+                date_to=(
+                    pendulum.instance(
+                        datetime.combine(
+                            pendulum.parse(date_to).date(),
+                            datetime.max.time(),
+                        ),
+                    )
+                    if date_to
+                    else pendulum.instance(
+                        datetime.combine(
+                            datetime.max.date(),
+                            datetime.max.time(),
+                        ),
+                    )
+                ),
+                force=force,
+            )
+
+        if number:
+            logger.info(
+                f'incremental import {number} (task {task_id}) is completed in '
+                f'[{datetime.now() - start_time}] -- '
+                f'{stats.counts["replaced_obtained_result"]} results updated, '
+                f'{stats.counts["created_iter_res_obj"]} added',
+                extra={'incremental': True},
+            )
 
         return task_id
 
@@ -342,10 +379,19 @@ def importruns(
             retrying = True
             raise self.retry(exc=e, countdown=delay) from e
 
+        # Whether more of the run is to be imported after the failure
+        e.run_completed = stats.run_completed if stats is not None else None
+
         error_data = get_safe_error_message(e)
         logger.error(
             f'Importruns failed: {error_data}',
         )
+        if number:
+            logger.error(
+                f'incremental import {number} (task {task_id}) is failed in '
+                f'[{datetime.now() - start_time}] -- Error: {error_data}',
+                extra={'incremental': True},
+            )
         raise
 
     finally:
@@ -355,12 +401,14 @@ def importruns(
         # The failure is reported once the import is not retried
         if not retrying:
             add_to_message = None
+            settle_task_log(final=False)
 
             try:
                 errors, log_project_name = parse_log(
                     r'"ERROR"',
                     r'the project name is ([^"]+)',
                     logpath,
+                    offset=log_offset,
                 )
                 project_name = log_project_name or project_name
                 project_id = (
