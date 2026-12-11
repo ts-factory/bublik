@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2016-2023 OKTET Labs Ltd. All rights reserved.
 
+from typing import ClassVar
+
 from django.db import transaction
 from rest_framework.serializers import ModelSerializer
 
@@ -32,7 +34,7 @@ class ExpectMetaReadSerializer(ModelSerializer):
     class Meta:
         model = ExpectMeta
         fields = model.hashable
-        extra_kwargs = {'serial': {'default': 0}}
+        extra_kwargs: ClassVar[dict] = {'serial': {'default': 0}}
 
     def update(self):
         msg = 'This method is unavailable in read-only serializer.'
@@ -52,7 +54,7 @@ class ExpectMetaWriteSerializer(ModelSerializer):
     class Meta:
         model = ExpectMeta
         fields = ('id', 'meta', 'reference', 'expectation', 'serial')
-        extra_kwargs = {'serial': {'default': 0}}
+        extra_kwargs: ClassVar[dict] = {'serial': {'default': 0}}
 
     def get_or_create(self):
         meta_data = self.validated_data.pop('meta')
@@ -103,11 +105,11 @@ class ExpectationSerializer(HashedModelSerializer):
             return e, False
 
         expect_metas = self.validated_data_and_hash.pop('expectmeta_set')
-        e = Expectation.objects.create(**self.validated_data_and_hash)
 
-        for em_data in expect_metas:
-            em_data.update({'expectation': e.pk})
-            em_serializer = serialize(ExpectMetaWriteSerializer, em_data)
-            em_serializer.get_or_create()
+        def add_expect_metas(e):
+            for em_data in expect_metas:
+                em_data.update({'expectation': e.pk})
+                em_serializer = serialize(ExpectMetaWriteSerializer, em_data)
+                em_serializer.get_or_create()
 
-        return e, True
+        return self.create_or_take(self.validated_data_and_hash, add_expect_metas)
