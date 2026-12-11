@@ -72,6 +72,11 @@ class LogLevelSchema(RootModel[LogLevelEnum | str]):
     root: LogLevelEnum | str
 
 
+class LogScenarioStep(LogJsonModel):
+    depth: int = Field(..., description='Nesting depth of the step, 1 for top-level steps')
+    text: str = Field(..., description='Step text')
+
+
 class LogEntityModel(LogJsonModel):
     id: str = Field(..., description='Test or package id')
     name: str = Field(..., description='Test or package name')
@@ -103,6 +108,10 @@ class LogMeta(LogJsonModel):
     description: LogDescription | None = Field(
         None,
         description='Optional description with external url',
+    )
+    scenario: list[LogScenarioStep] | None = Field(
+        None,
+        description='Optional declared scenario step outline',
     )
 
 
@@ -292,6 +301,29 @@ def _parameters_table(parameters: list[LogParameter]) -> list[str]:
             for p in parameters
         ),
     ]
+
+
+def _scenario_outline(steps: list[LogScenarioStep]) -> list[str]:
+    """
+    Render the declared scenario as a markdown list.
+
+    Top-level steps (depth 1) are numbered, deeper steps are nested bullets.
+    A step is nested at most one level below the one before it: a deeper
+    jump would indent it into a markdown code block.
+    """
+    lines = []
+    ordinal = 0
+    depth = 0
+    for step in steps:
+        text = step.text.replace('\n', ' ')
+        depth = max(1, min(step.depth, depth + 1))
+        if depth == 1:
+            ordinal += 1
+            lines.append(f'{ordinal}. {text}')
+        else:
+            indent = '   ' * (depth - 1)
+            lines.append(f'{indent}- {text}')
+    return lines
 
 
 class LogLine(BaseModel):
@@ -487,6 +519,8 @@ class LogHeaderInfo(BaseModel):
     objective: str | None = None
     description_url: str | None = None
     description_text: str | None = None
+    # Declared outline from meta.scenario, not the scenario log lines
+    scenario_outline: list[LogScenarioStep] = Field(default_factory=list)
 
 
 class LogOverview(BaseModel):
@@ -520,6 +554,8 @@ class LogOverview(BaseModel):
     objective: str | None = None
     description_url: str | None = None
     description_text: str | None = None
+    # Declared outline from meta.scenario, not the scenario log lines
+    scenario_outline: list[LogScenarioStep] = Field(default_factory=list)
 
     # Additional headers (for multiple te-log-meta blocks)
     additional_headers: list[LogHeaderInfo] = Field(default_factory=list)
@@ -615,6 +651,13 @@ class LogOverview(BaseModel):
                 sections.append(self.description_text)
             if self.description_url:
                 sections.append(f'[Link]({self.description_url})')
+
+        # Declared scenario outline
+        if self.scenario_outline:
+            sections.append('')
+            sections.append('## Scenario Outline')
+            sections.append('')
+            sections.extend(_scenario_outline(self.scenario_outline))
 
         # Additional headers (for multiple te-log-meta blocks)
         if self.additional_headers:
