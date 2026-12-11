@@ -243,6 +243,9 @@ class LogProcessor:
                     description_text=(
                         header.meta.description.text if header.meta.description else None
                     ),
+                    scenario_outline=(
+                        list(header.meta.scenario) if header.meta.scenario else []
+                    ),
                 ),
             )
 
@@ -289,6 +292,9 @@ class LogProcessor:
                 primary_header.meta.description.text
                 if primary_header.meta.description
                 else None
+            ),
+            scenario_outline=(
+                list(primary_header.meta.scenario) if primary_header.meta.scenario else []
             ),
             additional_headers=additional_headers,
             total_lines=len(self.flat_lines),

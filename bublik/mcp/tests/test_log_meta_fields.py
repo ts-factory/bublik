@@ -7,6 +7,15 @@ from bublik.mcp.models import JsonLog
 from bublik.mcp.processor import LogProcessor
 
 
+SCENARIO = [
+    {'depth': 1, 'text': 'Create a socket'},
+    {'depth': 2, 'text': 'Bind it to `addr`'},
+    {'depth': 1, 'text': 'Send the data'},
+    {'depth': 2, 'text': 'Check the result'},
+    {'depth': 3, 'text': 'It must be zero'},
+]
+
+
 def _meta(data: dict) -> dict:
     return data['root'][0]['content'][0]['meta']
 
@@ -50,3 +59,40 @@ def test_parameter_name_is_escaped(log_data: dict):
     _meta(log_data)['parameters'][0]['name'] = 'a|b'
 
     assert '| a\\|b | virtio |' in _overview_markdown(log_data)
+
+
+def test_scenario_outline_is_shown(log_data: dict):
+    _meta(log_data)['scenario'] = SCENARIO
+
+    log = JsonLog.model_validate(log_data)
+    overview = LogProcessor(log).get_overview()
+
+    assert [step.text for step in overview.scenario_outline] == [s['text'] for s in SCENARIO]
+    assert (
+        '## Scenario Outline\n'
+        '\n'
+        '1. Create a socket\n'
+        '   - Bind it to `addr`\n'
+        '2. Send the data\n'
+        '   - Check the result\n'
+        '      - It must be zero\n'
+    ) in overview.to_markdown()
+
+
+def test_scenario_outline_does_not_depend_on_include_scenario(log_data: dict):
+    _meta(log_data)['scenario'] = SCENARIO
+
+    log = JsonLog.model_validate(log_data)
+    overview = LogProcessor(log).get_overview(include_scenario=False)
+
+    assert not overview.scenario_lines
+    assert len(overview.scenario_outline) == len(SCENARIO)
+
+
+def test_scenario_depth_jump_stays_a_list(log_data: dict):
+    _meta(log_data)['scenario'] = [
+        {'depth': 1, 'text': 'Top'},
+        {'depth': 4, 'text': 'Deep'},
+    ]
+
+    assert '1. Top\n   - Deep\n' in _overview_markdown(log_data)
