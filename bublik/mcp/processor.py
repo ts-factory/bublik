@@ -18,6 +18,7 @@ from bublik.mcp.models import (
     LogLine,
     LogLinesResult,
     LogOverview,
+    escape_table_cell,
 )
 
 
@@ -209,86 +210,13 @@ class LogProcessor:
         # Use first header as primary (for backward compatibility)
         primary_header = headers[0]
 
-        # Build additional headers list
-
-        additional_headers = []
-        for header in headers[1:]:
-            authors = []
-            if header.meta.authors:
-                authors = [a.email for a in header.meta.authors]
-
-            additional_headers.append(
-                LogHeaderInfo(
-                    test_id=header.entity_model.id,
-                    test_name=header.entity_model.name,
-                    entity_type=header.entity_model.entity,
-                    result=header.entity_model.result,
-                    error=header.entity_model.error,
-                    extended_properties=header.entity_model.extended_properties,
-                    start=header.meta.start,
-                    end=header.meta.end,
-                    duration=header.meta.duration,
-                    parameters=(list(header.meta.parameters) if header.meta.parameters else []),
-                    verdicts=list(header.meta.verdicts) if header.meta.verdicts else [],
-                    artifacts=list(header.meta.artifacts) if header.meta.artifacts else [],
-                    requirements=(
-                        list(header.meta.requirements) if header.meta.requirements else []
-                    ),
-                    authors=authors,
-                    objective=header.meta.objective,
-                    description_url=(
-                        str(header.meta.description.url) if header.meta.description else None
-                    ),
-                    description_text=(
-                        header.meta.description.text if header.meta.description else None
-                    ),
-                ),
-            )
-
+        additional_headers = [LogHeaderInfo.from_header(header) for header in headers[1:]]
         level_counts = Counter(line.level for line in self.flat_lines)
 
-        authors = []
-        if primary_header.meta.authors:
-            authors = [a.email for a in primary_header.meta.authors]
-
-        return LogOverview(
-            test_id=primary_header.entity_model.id,
-            test_name=primary_header.entity_model.name,
-            entity_type=primary_header.entity_model.entity,
-            result=primary_header.entity_model.result,
-            error=primary_header.entity_model.error,
-            extended_properties=primary_header.entity_model.extended_properties,
-            start=primary_header.meta.start,
-            end=primary_header.meta.end,
-            duration=primary_header.meta.duration,
+        return LogOverview.from_header(
+            primary_header,
             cur_page=pagination.cur_page if pagination else None,
             pages_count=pagination.pages_count if pagination else None,
-            parameters=(
-                list(primary_header.meta.parameters) if primary_header.meta.parameters else []
-            ),
-            verdicts=(
-                list(primary_header.meta.verdicts) if primary_header.meta.verdicts else []
-            ),
-            artifacts=(
-                list(primary_header.meta.artifacts) if primary_header.meta.artifacts else []
-            ),
-            requirements=(
-                list(primary_header.meta.requirements)
-                if primary_header.meta.requirements
-                else []
-            ),
-            authors=authors,
-            objective=primary_header.meta.objective,
-            description_url=(
-                str(primary_header.meta.description.url)
-                if primary_header.meta.description
-                else None
-            ),
-            description_text=(
-                primary_header.meta.description.text
-                if primary_header.meta.description
-                else None
-            ),
             additional_headers=additional_headers,
             total_lines=len(self.flat_lines),
             level_counts=dict(level_counts),
@@ -564,18 +492,6 @@ class LogProcessor:
 
         return lines
 
-    def _escape_markdown_table_cell(self, text: str) -> str:
-        """
-        Escape pipe characters for markdown tables.
-
-        Args:
-            text: Text to escape
-
-        Returns:
-            Escaped text with | replaced by \\|
-        """
-        return str(text).replace('|', '\\|')
-
     def _format_file_block(self, content: str) -> str:
         """
         Format file content in a code block.
@@ -608,7 +524,7 @@ class LogProcessor:
 
         lines = [header, separator]
         for row in dump:
-            escaped_cells = [self._escape_markdown_table_cell(cell) for cell in row]
+            escaped_cells = [escape_table_cell(cell) for cell in row]
             padded_cells = escaped_cells + [''] * (num_cols - len(escaped_cells))
             lines.append('| ' + ' | '.join(padded_cells) + ' |')
 
@@ -634,9 +550,9 @@ class LogProcessor:
 
         lines = [header_row, separator]
         for item in content:
-            cells = [self._escape_markdown_table_cell(item.label)]
+            cells = [escape_table_cell(item.label)]
             padded_content = item.content + [''] * (max_content_cols - len(item.content))
-            cells.extend(self._escape_markdown_table_cell(c) for c in padded_content)
+            cells.extend(escape_table_cell(c) for c in padded_content)
             lines.append('| ' + ' | '.join(cells) + ' |')
 
         return '\n'.join(lines)
@@ -658,12 +574,13 @@ class LogProcessor:
             elif block.type == 'te-log-table-content-file':
                 texts.append(self._format_file_block(block.content))
             elif block.type == 'te-log-table-content-mi':
-                content = block.content
-                if hasattr(content, 'type') and content.type == 'measurement':
-                    name = getattr(content, 'name', None) or 'unnamed'
-                    texts.append(f'[MEASUREMENT: {name}]')
-                else:
-                    texts.append('[MEASUREMENT]')
+                # Only the name: the values of a measurement are never shown
+                name = block.content.get('name')
+                texts.append(
+                    f'[MEASUREMENT: {name}]'
+                    if isinstance(name, str) and name
+                    else '[MEASUREMENT]'
+                )
             elif block.type == 'te-log-table-content-memory-dump':
                 texts.append(self._format_memory_dump_table(block.dump))
             elif block.type == 'te-log-table-content-packet-sniffer':

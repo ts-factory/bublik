@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from enum import Enum
 from itertools import groupby
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import AnyUrl, BaseModel, ConfigDict, Field, RootModel
 
@@ -13,47 +13,48 @@ from pydantic import AnyUrl, BaseModel, ConfigDict, Field, RootModel
 MAX_PAIRS_TO_SHOW = 20
 
 
+class LogJsonModel(BaseModel):
+    """
+    Base of the JSON log models.
+
+    Unknown keys are dropped rather than rejected: the log format gains
+    optional fields over time, and a field this reader does not know yet
+    must not make the whole log unreadable.
+    """
+
+    model_config = ConfigDict(extra='ignore')
+
+
 class Version(Enum):
     v1 = 'v1'
 
 
-class LogPagination(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogPagination(LogJsonModel):
     cur_page: int
     pages_count: int
 
 
-class LogParameter(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogParameter(LogJsonModel):
     name: str
     value: str
+    description: str | None = None
 
 
-class LogAuthor(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogAuthor(LogJsonModel):
     email: str
 
 
-class LogDescription(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogDescription(LogJsonModel):
     url: AnyUrl
     text: str
 
 
-class LogVerdict(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogVerdict(LogJsonModel):
     verdict: str
     level: LogLevelSchema
 
 
-class LogArtifact(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogArtifact(LogJsonModel):
     level: LogLevelSchema
     artifact: str
 
@@ -71,9 +72,12 @@ class LogLevelSchema(RootModel[LogLevelEnum | str]):
     root: LogLevelEnum | str
 
 
-class LogEntityModel(BaseModel):
-    model_config = ConfigDict(extra='forbid')
+class LogScenarioStep(LogJsonModel):
+    depth: int = Field(..., description='Nesting depth of the step, 1 for top-level steps')
+    text: str = Field(..., description='Step text')
 
+
+class LogEntityModel(LogJsonModel):
     id: str = Field(..., description='Test or package id')
     name: str = Field(..., description='Test or package name')
     entity: str = Field(..., description='Entity type')
@@ -88,9 +92,7 @@ class LogEntityModel(BaseModel):
     )
 
 
-class LogMeta(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogMeta(LogJsonModel):
     start: str = Field(..., description='date string')
     end: str = Field(..., description='date string')
     duration: str = Field(..., description='duration of the test')
@@ -107,115 +109,48 @@ class LogMeta(BaseModel):
         None,
         description='Optional description with external url',
     )
+    scenario: list[LogScenarioStep] | None = Field(
+        None,
+        description='Optional declared scenario step outline',
+    )
 
 
-class LogContentTextBlock(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogContentTextBlock(LogJsonModel):
     type: Literal['te-log-table-content-text'] = Field('te-log-table-content-text')
     content: str = Field(..., description='Text content')
 
 
-class LogContentMemoryDump(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogContentMemoryDump(LogJsonModel):
     type: Literal['te-log-table-content-memory-dump'] = Field(
         'te-log-table-content-memory-dump',
     )
     dump: list[list[str]] = Field(..., description='Array of arrays of strings')
 
 
-class LogContentFile(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogContentFile(LogJsonModel):
     type: Literal['te-log-table-content-file'] = Field('te-log-table-content-file')
     content: str = Field(..., description='Content string will display as preformatted text')
 
 
-class MeasurementEntry(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
-    aggr: str
-    value: float
-    base_units: str
-    multiplier: str
-
-
-class MeasurementResultEntry(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
-    type: str
-    description: str
-    name: str | None = None
-    entries: list[MeasurementEntry]
-
-
-class ChartType(Enum):
-    line_graph = 'line-graph'
-
-
-class AxisX(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
-    type: str | None = None
-    name: str | None = None
-
-
-class AxisYItem(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
-    type: str
-    name: str | None = None
-
-
-class MeasurementChartView(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
-    name: str
-    type: ChartType
-    title: str
-    axis_x: AxisX
-    axis_y: list[AxisYItem] | None = None
-
-
-class LogContentMiChart(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
-    type: Literal['measurement'] = Field('measurement')
-    version: int
-    tool: str
-    name: str | None = None
-    description: str | None = None
-    results: list[MeasurementResultEntry] = Field(..., description='Array of entries')
-    views: list[MeasurementChartView] = Field(..., description='Array of views')
-
-
-class LogContentMi(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogContentMi(LogJsonModel):
     type: Literal['te-log-table-content-mi'] = Field('te-log-table-content-mi')
-    content: LogContentMiChart | dict[str, Any]
+    # Kept raw: a measurement can hold many values, and only its name is shown
+    content: dict[str, Any]
 
 
-class SnifferContentItem(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class SnifferContentItem(LogJsonModel):
     label: str
     content: list[str]
 
 
-class LogContentSnifferPacket(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogContentSnifferPacket(LogJsonModel):
     type: Literal['te-log-table-content-packet-sniffer'] = Field(
         'te-log-table-content-packet-sniffer',
     )
     content: list[SnifferContentItem]
 
 
-class TimeStamp(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class TimeStamp(LogJsonModel):
     timestamp: float = Field(..., description='Timestamp in seconds')
     formatted: str = Field(..., description='Formatted timestamp')
 
@@ -233,9 +168,7 @@ LogContent = Annotated[
 ]
 
 
-class LogTableData(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogTableData(LogJsonModel):
     line_number: int
     level: LogLevelSchema
     entity_name: str
@@ -251,24 +184,18 @@ class LogTableData(BaseModel):
 LogTableData.model_rebuild()
 
 
-class LogHeaderBlock(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogHeaderBlock(LogJsonModel):
     type: Literal['te-log-meta'] = Field('te-log-meta')
     entity_model: LogEntityModel
     meta: LogMeta = Field(..., description='Meta information')
 
 
-class LogEntityListBlock(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogEntityListBlock(LogJsonModel):
     type: Literal['te-log-entity-list'] = Field('te-log-entity-list')
     items: list[LogEntityModel]
 
 
-class LogTableBlock(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogTableBlock(LogJsonModel):
     type: Literal['te-log-table'] = Field('te-log-table')
     data: list[LogTableData]
 
@@ -279,9 +206,7 @@ LogBlock = Annotated[
 ]
 
 
-class LogPageBlock(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class LogPageBlock(LogJsonModel):
     type: Literal['te-log'] = Field('te-log')
     pagination: LogPagination | None = Field(
         None,
@@ -290,9 +215,7 @@ class LogPageBlock(BaseModel):
     content: list[LogBlock]
 
 
-class JsonLog(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
+class JsonLog(LogJsonModel):
     version: Version = Field(..., description='Version of the API used')
     root: list[LogPageBlock] = Field(..., description='Root entry for all block')
 
@@ -300,6 +223,62 @@ class JsonLog(BaseModel):
 # ============================================================================
 # Log Processing Models (for LogProcessor output)
 # ============================================================================
+
+
+def escape_table_cell(text: str) -> str:
+    """
+    Escape text for a single markdown table cell.
+    """
+    return text.replace('|', '\\|').replace('\n', ' ')
+
+
+def _parameters_table(parameters: list[LogParameter]) -> list[str]:
+    """
+    Render parameters as a markdown table.
+
+    Descriptions are optional: the column is added only when some parameter has one.
+    """
+    if not any(p.description for p in parameters):
+        return [
+            '| Name | Value |',
+            '|------|-------|',
+            *(
+                f'| {escape_table_cell(p.name)} | {escape_table_cell(p.value)} |'
+                for p in parameters
+            ),
+        ]
+    return [
+        '| Name | Value | Description |',
+        '|------|-------|-------------|',
+        *(
+            f'| {escape_table_cell(p.name)} | {escape_table_cell(p.value)} '
+            f'| {escape_table_cell(p.description or "")} |'
+            for p in parameters
+        ),
+    ]
+
+
+def _scenario_outline(steps: list[LogScenarioStep]) -> list[str]:
+    """
+    Render the declared scenario as a markdown list.
+
+    Top-level steps (depth 1) are numbered, deeper steps are nested bullets.
+    A step is nested at most one level below the one before it: a deeper
+    jump would indent it into a markdown code block.
+    """
+    lines = []
+    ordinal = 0
+    depth = 0
+    for step in steps:
+        text = step.text.replace('\n', ' ')
+        depth = max(1, min(step.depth, depth + 1))
+        if depth == 1:
+            ordinal += 1
+            lines.append(f'{ordinal}. {text}')
+        else:
+            indent = '   ' * (depth - 1)
+            lines.append(f'{indent}- {text}')
+    return lines
 
 
 class LogLine(BaseModel):
@@ -365,8 +344,7 @@ class LogLine(BaseModel):
         if self.content_truncated:
             content = f'[TRUNCATED: {self.original_content_length} chars] {content}'
 
-        # Escape pipe characters in content for markdown tables
-        content = content.replace('|', '\\|').replace('\n', ' ')
+        content = escape_table_cell(content)
         return (
             f'| {self.line_number} | {self.depth} | {self.level} | '
             f'{self.entity_name}:{self.user_name} | {self.timestamp} | {content} |'
@@ -479,30 +457,6 @@ class LogHeaderInfo(BaseModel):
     Metadata from a single te-log-meta block.
     """
 
-    test_id: str
-    test_name: str
-    entity_type: str
-    result: str
-    error: str | None = None
-    extended_properties: dict[str, str | float] = Field(default_factory=dict)
-    start: str
-    end: str
-    duration: str
-    parameters: list[LogParameter] = Field(default_factory=list)
-    verdicts: list[LogVerdict] = Field(default_factory=list)
-    artifacts: list[LogArtifact] = Field(default_factory=list)
-    requirements: list[str] = Field(default_factory=list)
-    authors: list[str] = Field(default_factory=list)
-    objective: str | None = None
-    description_url: str | None = None
-    description_text: str | None = None
-
-
-class LogOverview(BaseModel):
-    """
-    Log overview with full metadata and markdown conversion support.
-    """
-
     # Identity (from LogEntityModel)
     test_id: str
     test_name: str
@@ -516,10 +470,6 @@ class LogOverview(BaseModel):
     end: str
     duration: str
 
-    # Pagination (from LogPagination)
-    cur_page: int | None = None
-    pages_count: int | None = None
-
     # Metadata (from LogMeta)
     parameters: list[LogParameter] = Field(default_factory=list)
     verdicts: list[LogVerdict] = Field(default_factory=list)
@@ -529,6 +479,55 @@ class LogOverview(BaseModel):
     objective: str | None = None
     description_url: str | None = None
     description_text: str | None = None
+    # Declared outline from meta.scenario, not the scenario log lines
+    scenario_outline: list[LogScenarioStep] = Field(default_factory=list)
+
+    @classmethod
+    def from_header(cls, header: LogHeaderBlock, **fields: Any) -> Self:
+        """
+        Build from a te-log-meta block.
+
+        Args:
+            header: The te-log-meta block
+            **fields: Values of the fields a subclass adds
+
+        Returns:
+            Instance with the header fields filled from the block
+        """
+        entity, meta = header.entity_model, header.meta
+        return cls(
+            test_id=entity.id,
+            test_name=entity.name,
+            entity_type=entity.entity,
+            result=entity.result,
+            error=entity.error,
+            extended_properties=entity.extended_properties,
+            start=meta.start,
+            end=meta.end,
+            duration=meta.duration,
+            parameters=meta.parameters or [],
+            verdicts=meta.verdicts or [],
+            artifacts=meta.artifacts or [],
+            requirements=meta.requirements or [],
+            authors=[a.email for a in meta.authors or []],
+            objective=meta.objective,
+            description_url=str(meta.description.url) if meta.description else None,
+            description_text=meta.description.text if meta.description else None,
+            scenario_outline=meta.scenario or [],
+            **fields,
+        )
+
+
+class LogOverview(LogHeaderInfo):
+    """
+    Log overview with full metadata and markdown conversion support.
+
+    The header fields come from the first te-log-meta block.
+    """
+
+    # Pagination (from LogPagination)
+    cur_page: int | None = None
+    pages_count: int | None = None
 
     # Additional headers (for multiple te-log-meta blocks)
     additional_headers: list[LogHeaderInfo] = Field(default_factory=list)
@@ -572,11 +571,7 @@ class LogOverview(BaseModel):
             sections.append('')
             sections.append('## Parameters')
             sections.append('')
-            sections.append('| Name | Value |')
-            sections.append('|------|-------|')
-            for p in self.parameters:
-                value = p.value.replace('|', '\\|').replace('\n', ' ')
-                sections.append(f'| {p.name} | {value} |')
+            sections.extend(_parameters_table(self.parameters))
 
         # Verdicts
         if self.verdicts:
@@ -628,6 +623,13 @@ class LogOverview(BaseModel):
                 sections.append(self.description_text)
             if self.description_url:
                 sections.append(f'[Link]({self.description_url})')
+
+        # Declared scenario outline
+        if self.scenario_outline:
+            sections.append('')
+            sections.append('## Scenario Outline')
+            sections.append('')
+            sections.extend(_scenario_outline(self.scenario_outline))
 
         # Additional headers (for multiple te-log-meta blocks)
         if self.additional_headers:

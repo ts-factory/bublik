@@ -402,12 +402,14 @@ async def get_log_overview(
     Get structured log overview with metadata and optional scenario logs.
 
     Extracts comprehensive log header information including test metadata,
-    parameters, verdicts, artifacts, requirements, authors, and statistics.
+    parameters with their descriptions, verdicts, artifacts, requirements,
+    authors, the declared scenario outline (scenario_outline), and statistics.
 
     Args:
         result_id: Test result ID
         page: Optional page number (0 for all pages combined, >0 for specific page)
-        include_scenario: Include scenario-related log lines in overview
+        include_scenario: Include the scenario log lines (scenario_lines) in the
+            overview. The declared scenario outline is always included.
         max_content_length: Maximum content length per scenario line. If specified,
             content exceeding this length will be truncated and marked with
             content_truncated=True. Use get_log_lines without a limit to
