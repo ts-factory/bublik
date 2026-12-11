@@ -33,16 +33,21 @@ server {
     # A missing one must be a 404: a tab opened before a UI update asks for
     # files of the previous build, and must not get index.html instead.
     location ^~ $URL_PREFIX/v2/assets/ {
-        alias $BUBLIK_UI_DIR/dist/${BUBLIK_UI_APP}/assets/;
+        alias $BUBLIK_UI_DIR/assets/;
         add_header Cache-Control "public, max-age=31536000, immutable";
     }
 
     # index.html and version.json name the current build: always revalidate.
     location $URL_PREFIX/v2/ {
-        alias $BUBLIK_UI_DIR/dist/${BUBLIK_UI_APP}/;
+        alias $BUBLIK_UI_DIR/;
         index index.html;
         try_files ${DOLLAR}uri $URL_PREFIX/v2/index.html;
         add_header Cache-Control "no-cache";
+
+        # One UI build serves every URL prefix: its index.html names the path
+        # of a deployment at the site root, and gets the path of this one here.
+        sub_filter '<base href="/v2/" />' '<base href="$URL_PREFIX/v2/" />';
+        sub_filter_once on;
     }
 
     location $URL_PREFIX/flower/ {

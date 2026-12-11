@@ -87,9 +87,7 @@ jobs:
           BUBLIK_HOST: http://localhost
           URL_PREFIX: ''
           BUBLIK_UI_DIR: /tmp/bublik-ui
-          BUBLIK_UI_APP: bublik-v2
           BUBLIK_DOCS_DIR: /tmp/bublik-docs
-          BUBLIK_DOCS_DIST: ts-factory
           BUBLIK_WEB_STATIC: ''
           ANALYTICS_ENABLED: 'false'
           ANALYTICS_DB_PATH: /tmp/analytics.db

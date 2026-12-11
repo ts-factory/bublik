@@ -1,0 +1,72 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 OKTET Labs Ltd. All rights reserved.
+#
+# Download a release archive of the UI or of the documentation and put its
+# contents in place of a directory, so the directory holds one version only.
+#
+# A release of bublik-ui and of bublik-release carries the build as
+# <name>.tar.gz with <name>.tar.gz.sha256 next to it. The archive holds one
+# directory with the build, made once for every URL prefix.
+
+set -e
+
+source "$(dirname $0)/lib"
+
+function usage() {
+  cat >&2 <<- END_OF_USAGE
+	  Usage: $(basename $0) <name> <releases-url> <directory> [version]
+
+	    name          archive name without .tar.gz: bublik-ui or bublik-docs
+	    releases-url  e.g. https://github.com/ts-factory/bublik-ui/releases
+	    directory     where the build goes; what it holds now is removed
+	    version       release tag, e.g. v2.21.0 (default is the latest release)
+	END_OF_USAGE
+  exit 1
+}
+
+test $# -ge 3 -a $# -le 4 || usage
+
+NAME="$1"
+RELEASES_URL="${2%/}"
+DIRECTORY="${3%/}"
+VERSION="${4:-latest}"
+
+ARCHIVE="${NAME}.tar.gz"
+if [ "${VERSION}" = "latest" ] ; then
+  DOWNLOAD_URL="${RELEASES_URL}/latest/download"
+else
+  DOWNLOAD_URL="${RELEASES_URL}/download/${VERSION}"
+fi
+
+DOWNLOAD_DIR="$(mktemp -d -t bublik-release.XXXXXXX)"
+# Next to the directory, so that putting it in place is a rename
+NEW_DIRECTORY="${DIRECTORY}.new"
+OLD_DIRECTORY="${DIRECTORY}.old"
+trap 'rm -rf "${DOWNLOAD_DIR}" "${NEW_DIRECTORY}"' EXIT
+
+message "Download ${DOWNLOAD_URL}/${ARCHIVE}"
+for file in "${ARCHIVE}" "${ARCHIVE}.sha256" ; do
+  curl --fail --silent --show-error --location --retry 3 \
+       --output "${DOWNLOAD_DIR}/${file}" "${DOWNLOAD_URL}/${file}" ||
+    fail "Failed to download ${DOWNLOAD_URL}/${file}"
+done
+
+EXPECTED_SUM="$(cut -d ' ' -f 1 "${DOWNLOAD_DIR}/${ARCHIVE}.sha256")"
+ACTUAL_SUM="$(sha256sum "${DOWNLOAD_DIR}/${ARCHIVE}" | cut -d ' ' -f 1)"
+test -n "${EXPECTED_SUM}" -a "${EXPECTED_SUM}" = "${ACTUAL_SUM}" ||
+  fail "Checksum of ${ARCHIVE} does not match ${ARCHIVE}.sha256"
+
+rm -rf "${NEW_DIRECTORY}" "${OLD_DIRECTORY}"
+mkdir -p "${NEW_DIRECTORY}"
+tar -xzf "${DOWNLOAD_DIR}/${ARCHIVE}" -C "${NEW_DIRECTORY}" --strip-components=1
+test -f "${NEW_DIRECTORY}/index.html" ||
+  fail "${ARCHIVE} has no index.html: not a build of ${NAME}"
+
+if [ -e "${DIRECTORY}" ] ; then
+  mv "${DIRECTORY}" "${OLD_DIRECTORY}"
+fi
+mv "${NEW_DIRECTORY}" "${DIRECTORY}"
+rm -rf "${OLD_DIRECTORY}"
+
+message "${NAME} $(cat "${DIRECTORY}/VERSION" 2>/dev/null) is in ${DIRECTORY}"
