@@ -210,92 +210,13 @@ class LogProcessor:
         # Use first header as primary (for backward compatibility)
         primary_header = headers[0]
 
-        # Build additional headers list
-
-        additional_headers = []
-        for header in headers[1:]:
-            authors = []
-            if header.meta.authors:
-                authors = [a.email for a in header.meta.authors]
-
-            additional_headers.append(
-                LogHeaderInfo(
-                    test_id=header.entity_model.id,
-                    test_name=header.entity_model.name,
-                    entity_type=header.entity_model.entity,
-                    result=header.entity_model.result,
-                    error=header.entity_model.error,
-                    extended_properties=header.entity_model.extended_properties,
-                    start=header.meta.start,
-                    end=header.meta.end,
-                    duration=header.meta.duration,
-                    parameters=(list(header.meta.parameters) if header.meta.parameters else []),
-                    verdicts=list(header.meta.verdicts) if header.meta.verdicts else [],
-                    artifacts=list(header.meta.artifacts) if header.meta.artifacts else [],
-                    requirements=(
-                        list(header.meta.requirements) if header.meta.requirements else []
-                    ),
-                    authors=authors,
-                    objective=header.meta.objective,
-                    description_url=(
-                        str(header.meta.description.url) if header.meta.description else None
-                    ),
-                    description_text=(
-                        header.meta.description.text if header.meta.description else None
-                    ),
-                    scenario_outline=(
-                        list(header.meta.scenario) if header.meta.scenario else []
-                    ),
-                ),
-            )
-
+        additional_headers = [LogHeaderInfo.from_header(header) for header in headers[1:]]
         level_counts = Counter(line.level for line in self.flat_lines)
 
-        authors = []
-        if primary_header.meta.authors:
-            authors = [a.email for a in primary_header.meta.authors]
-
-        return LogOverview(
-            test_id=primary_header.entity_model.id,
-            test_name=primary_header.entity_model.name,
-            entity_type=primary_header.entity_model.entity,
-            result=primary_header.entity_model.result,
-            error=primary_header.entity_model.error,
-            extended_properties=primary_header.entity_model.extended_properties,
-            start=primary_header.meta.start,
-            end=primary_header.meta.end,
-            duration=primary_header.meta.duration,
+        return LogOverview.from_header(
+            primary_header,
             cur_page=pagination.cur_page if pagination else None,
             pages_count=pagination.pages_count if pagination else None,
-            parameters=(
-                list(primary_header.meta.parameters) if primary_header.meta.parameters else []
-            ),
-            verdicts=(
-                list(primary_header.meta.verdicts) if primary_header.meta.verdicts else []
-            ),
-            artifacts=(
-                list(primary_header.meta.artifacts) if primary_header.meta.artifacts else []
-            ),
-            requirements=(
-                list(primary_header.meta.requirements)
-                if primary_header.meta.requirements
-                else []
-            ),
-            authors=authors,
-            objective=primary_header.meta.objective,
-            description_url=(
-                str(primary_header.meta.description.url)
-                if primary_header.meta.description
-                else None
-            ),
-            description_text=(
-                primary_header.meta.description.text
-                if primary_header.meta.description
-                else None
-            ),
-            scenario_outline=(
-                list(primary_header.meta.scenario) if primary_header.meta.scenario else []
-            ),
             additional_headers=additional_headers,
             total_lines=len(self.flat_lines),
             level_counts=dict(level_counts),

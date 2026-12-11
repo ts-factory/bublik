@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from enum import Enum
 from itertools import groupby
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import AnyUrl, BaseModel, ConfigDict, Field, RootModel
 
@@ -457,32 +457,6 @@ class LogHeaderInfo(BaseModel):
     Metadata from a single te-log-meta block.
     """
 
-    test_id: str
-    test_name: str
-    entity_type: str
-    result: str
-    error: str | None = None
-    extended_properties: dict[str, str | float] = Field(default_factory=dict)
-    start: str
-    end: str
-    duration: str
-    parameters: list[LogParameter] = Field(default_factory=list)
-    verdicts: list[LogVerdict] = Field(default_factory=list)
-    artifacts: list[LogArtifact] = Field(default_factory=list)
-    requirements: list[str] = Field(default_factory=list)
-    authors: list[str] = Field(default_factory=list)
-    objective: str | None = None
-    description_url: str | None = None
-    description_text: str | None = None
-    # Declared outline from meta.scenario, not the scenario log lines
-    scenario_outline: list[LogScenarioStep] = Field(default_factory=list)
-
-
-class LogOverview(BaseModel):
-    """
-    Log overview with full metadata and markdown conversion support.
-    """
-
     # Identity (from LogEntityModel)
     test_id: str
     test_name: str
@@ -496,10 +470,6 @@ class LogOverview(BaseModel):
     end: str
     duration: str
 
-    # Pagination (from LogPagination)
-    cur_page: int | None = None
-    pages_count: int | None = None
-
     # Metadata (from LogMeta)
     parameters: list[LogParameter] = Field(default_factory=list)
     verdicts: list[LogVerdict] = Field(default_factory=list)
@@ -511,6 +481,53 @@ class LogOverview(BaseModel):
     description_text: str | None = None
     # Declared outline from meta.scenario, not the scenario log lines
     scenario_outline: list[LogScenarioStep] = Field(default_factory=list)
+
+    @classmethod
+    def from_header(cls, header: LogHeaderBlock, **fields: Any) -> Self:
+        """
+        Build from a te-log-meta block.
+
+        Args:
+            header: The te-log-meta block
+            **fields: Values of the fields a subclass adds
+
+        Returns:
+            Instance with the header fields filled from the block
+        """
+        entity, meta = header.entity_model, header.meta
+        return cls(
+            test_id=entity.id,
+            test_name=entity.name,
+            entity_type=entity.entity,
+            result=entity.result,
+            error=entity.error,
+            extended_properties=entity.extended_properties,
+            start=meta.start,
+            end=meta.end,
+            duration=meta.duration,
+            parameters=meta.parameters or [],
+            verdicts=meta.verdicts or [],
+            artifacts=meta.artifacts or [],
+            requirements=meta.requirements or [],
+            authors=[a.email for a in meta.authors or []],
+            objective=meta.objective,
+            description_url=str(meta.description.url) if meta.description else None,
+            description_text=meta.description.text if meta.description else None,
+            scenario_outline=meta.scenario or [],
+            **fields,
+        )
+
+
+class LogOverview(LogHeaderInfo):
+    """
+    Log overview with full metadata and markdown conversion support.
+
+    The header fields come from the first te-log-meta block.
+    """
+
+    # Pagination (from LogPagination)
+    cur_page: int | None = None
+    pages_count: int | None = None
 
     # Additional headers (for multiple te-log-meta blocks)
     additional_headers: list[LogHeaderInfo] = Field(default_factory=list)
