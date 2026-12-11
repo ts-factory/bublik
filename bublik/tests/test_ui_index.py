@@ -14,10 +14,10 @@ _DUMMY = {'BACKEND': 'django.core.cache.backends.dummy.DummyCache'}
 
 @override_settings(CACHES={'default': _DUMMY, 'run': _LOCMEM, 'project': _LOCMEM})
 class UiIndexTest(TestCase):
-    def get(self, url):
+    def get(self, url, html='<html></html>'):
         with mock.patch(
             'bublik.interfaces.api_v2.index.render',
-            return_value=HttpResponse('<html></html>'),
+            return_value=HttpResponse(html),
         ):
             return self.client.get(url)
 
@@ -32,3 +32,21 @@ class UiIndexTest(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers['Cache-Control'], 'no-cache')
+
+    def test_index_of_a_build_for_any_prefix_gets_the_root_path(self):
+        response = self.get(reverse('ui-v2-index'), '<head><base href="/v2/" /></head>')
+
+        self.assertEqual(response.content, b'<head><base href="/v2/" /></head>')
+
+    @override_settings(URL_PREFIX='bublik/test')
+    def test_index_of_a_build_for_any_prefix_gets_the_prefix(self):
+        response = self.get('/v2/', '<head><base href="/v2/" /></head>')
+
+        self.assertEqual(response.content, b'<head><base href="/bublik/test/v2/" /></head>')
+
+    @override_settings(URL_PREFIX='bublik')
+    def test_index_of_a_build_for_one_path_is_kept(self):
+        html = '<head><base href="/" /><script src="/bublik/v2/assets/i.js"></script></head>'
+        response = self.get('/v2/', html)
+
+        self.assertEqual(response.content, html.encode())
