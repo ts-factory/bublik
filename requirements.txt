@@ -29,7 +29,7 @@ django-filter==25.1
 django-redis==6.0.0
 django-six==1.0.4
 django-static-jquery==2.1.4
-Django==5.2.18
+Django==5.2.20
 djangorestframework-simplejwt
 djangorestframework==3.18.3
 drf-spectacular-sidecar==2024.11.1
