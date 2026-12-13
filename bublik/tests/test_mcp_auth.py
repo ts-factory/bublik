@@ -13,6 +13,7 @@ from typing import ClassVar
 from unittest import mock
 
 from asgiref.sync import async_to_sync
+from django.conf import settings
 from django.test import TransactionTestCase
 from django.test.utils import override_settings
 from fastmcp import Client
@@ -173,6 +174,15 @@ class McpAnonymousAccessTest(McpAuthTestCase):
         assert names == {tool.__name__ for tool in tools.MCP_TOOLS}
         assert result.is_error
         assert 'Unknown tool' in str(result.content)
+
+    def test_a_server_not_told_about_the_writes_is_kept_to_the_reads(self):
+        async def body(client):
+            return {tool.name for tool in await client.list_tools()}
+
+        with override_settings():
+            del settings.MCP_WRITE_TOOLS_ENABLED
+            names = self.run_session(self._token_for(self.admin, 'admin'), body)
+        assert names == {tool.__name__ for tool in tools.MCP_TOOLS}
 
 
 @override_settings(CACHES={'default': _DUMMY, 'run': _LOCMEM, 'project': _LOCMEM})
