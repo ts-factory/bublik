@@ -8,8 +8,10 @@ from functools import wraps
 import re
 from typing import TYPE_CHECKING
 from urllib.parse import urljoin
+from uuid import uuid4
 
 from bs4 import BeautifulSoup
+from django.db import transaction
 
 from bublik.core.checks import check_run_file
 from bublik.core.exceptions import (
@@ -21,7 +23,7 @@ from bublik.core.importruns.utils import indicate_collision, runtime
 from bublik.core.shortcuts import build_absolute_uri
 from bublik.core.url import fetch_url
 from bublik.core.utils import create_event, get_import_job_task
-from bublik.data.models import EventLog
+from bublik.data.models import EventLog, ImportJob, JobTaskExecutionResult, TaskExecution
 from bublik.interfaces.celery import tasks
 
 
@@ -195,13 +197,76 @@ def schedule_runs(
                 run_source_url,
                 **importruns_params,
             )
-        tasks_data.append(
-            {
-                'run_source_url': run_source_url,
-                'celery_task_id': str(task_id),
-                'flower': build_absolute_uri(request, f'flower/task/{task_id}'),
-                'import_log': build_absolute_uri(request, f'importlog/{task_id}'),
-            },
-        )
+        tasks_data.append(import_task_data(request, run_source_url, task_id))
 
     return tasks_data
+
+
+def import_task_data(request: Request, run_source_url: str, task_id) -> dict:
+    """Describe a scheduled import task of a run in the reply to the import request."""
+    return {
+        'run_source_url': run_source_url,
+        'celery_task_id': str(task_id),
+        'flower': build_absolute_uri(request, f'flower/task/{task_id}'),
+        'import_log': build_absolute_uri(request, f'importlog/{task_id}'),
+    }
+
+
+def continue_import(
+    request: Request,
+    requesting_host: str,
+    job_task: JobTaskExecutionResult,
+    **importruns_params,
+):
+    """
+    Import a run again as a continuation of its earlier import, which keeps
+    one job and one task row for all of them. While the task of the earlier
+    import is queued or running, it is the one to import the run. Otherwise
+    a new task takes its place in the row, so that the row shows the latest
+    import, the most complete one, started when the first import was.
+    """
+    # The import is of the run of the earlier import, at its run source URL
+    importruns_params.pop('url')
+    run_source_url = job_task.url
+
+    with transaction.atomic():
+        # The task is not joined in, as a row of the nullable side of an outer
+        # join cannot be locked
+        job_task = JobTaskExecutionResult.objects.select_for_update().get(pk=job_task.pk)
+        task_execution = job_task.task_execution
+        task_id = task_execution.task_id
+        continued_task = None
+        # A task has no status yet until it is sent
+        if task_execution.status not in {None, *TaskExecution.UNFINISHED_STATUSES}:
+            continued_task = str(task_id)
+            task_id = uuid4()
+            # The row shows the import of the run as a whole, from its start
+            job_task.task_execution = TaskExecution.objects.create(
+                task_id=task_id,
+                started_at=task_execution.started_at,
+            )
+            job_task.save(update_fields=['task_execution'])
+            task_execution.delete()
+        ImportJob.objects.filter(id=job_task.job_id).update(finished_at=datetime.now())
+
+    # The task is sent once the row refers to it, as the handlers of its
+    # signals find the row by its ID
+    if continued_task is not None:
+        try:
+            tasks.importruns.apply_async(
+                args=(requesting_host, job_task.job_id, run_source_url),
+                kwargs={**importruns_params, 'continued_task': continued_task},
+                task_id=str(task_id),
+            )
+        except Exception:
+            # A task that has not been sent would be taken as queued by the
+            # imports continuing it, and none of them would be scheduled
+            TaskExecution.objects.filter(task_id=task_id).update(
+                status=TaskExecution.StatusChoices.FAILURE,
+            )
+            raise
+
+    return {
+        'job_id': job_task.job_id,
+        'job_tasks_data': [import_task_data(request, run_source_url, task_id)],
+    }

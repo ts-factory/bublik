@@ -100,6 +100,10 @@ class RunAlreadyExistsError(ImportrunsError):
     pass
 
 
+class RunImportedLiveError(ImportrunsError):
+    pass
+
+
 class URLFetchError(ImportrunsError):
     def __init__(self, message='HTTP error occurred', debug_details=None):
         if debug_details is None:

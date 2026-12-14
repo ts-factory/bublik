@@ -21,6 +21,7 @@ class ImportrunsSerializer(serializers.Serializer):
     date_from = serializers.CharField(required=False, allow_null=True)
     date_to = serializers.CharField(required=False, allow_null=True)
     force = serializers.CharField(required=False, allow_null=True)
+    continue_task = serializers.UUIDField(required=False, allow_null=True)
 
     def to_internal_value(self, data):
         data = data.copy()

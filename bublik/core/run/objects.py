@@ -8,6 +8,7 @@ from django.db.models import Count
 
 from bublik.core.config.services import ConfigServices
 from bublik.core.exceptions import ImportrunsError
+from bublik.core.importruns.stats import current_stats
 from bublik.core.importruns.utils import MeasureTime
 from bublik.core.logging import get_task_or_server_logger
 from bublik.core.meta.categorization import categorize_meta
@@ -211,8 +212,17 @@ def add_tags(run, tags):
         )
 
 
-@MeasureTime('adding import ID')
-def add_import_id(run, import_id):
+@MeasureTime('setting import ID')
+def set_import_id(run, import_id):
+    """
+    Make the import ID of a run the ID of its latest import, which is the most
+    complete one.
+    """
+    MetaResult.objects.filter(
+        result=run,
+        meta__name='import_id',
+        meta__type='import',
+    ).delete()
     add_meta_result(
         m_data={'name': 'import_id', 'type': 'import', 'value': import_id},
         mr_data={'result': run},
@@ -234,6 +244,14 @@ def set_prologues_counts(iteration, count_name, count_value):
     )
 
 
+def clear_prologues_counts(iteration, count_name):
+    MetaResult.objects.filter(
+        result=iteration,
+        meta__name=count_name,
+        meta__type='count',
+    ).delete()
+
+
 @MeasureTime('clearing run count')
 def clear_run_count(run, count_name):
     clear_meta_result(m_data={'name': count_name, 'type': 'count'}, mr_data={'result': run})
@@ -245,6 +263,29 @@ def set_run_import_mode(run, import_mode):
         m_data={'name': 'import_mode', 'type': 'import', 'value': import_mode},
         mr_data={'result': run},
     )
+
+
+def is_run_going(run):
+    """Whether a run is reported as going: it has not finished and has the running status."""
+    if run.finish:
+        return False
+    project_id = run.project.id
+    status_meta_name = ConfigServices.getattr_from_global(
+        GlobalConfigs.PER_CONF.name,
+        'RUN_STATUS_META',
+        project_id,
+    )
+    running = ConfigServices.getattr_from_global(
+        GlobalConfigs.PER_CONF.name,
+        'RUN_STATUS_RUNNING',
+        project_id,
+        default=run_status_default('RUN_STATUS_RUNNING'),
+    )
+    return MetaResult.objects.filter(
+        result=run,
+        meta__name=status_meta_name,
+        meta__value=running,
+    ).exists()
 
 
 def run_status_default(status_key):
@@ -328,6 +369,7 @@ def replace_obtained_result(iteration_result, result, verdicts=None, err=None):
     Make the obtained result, verdicts and error of an iteration result the
     given ones. They are left as they are if they are already the given ones,
     as most items of a run imported again have not changed since.
+    Those replaced are counted in the import statistics.
     """
     obtained = [('verdict', verdict, serial) for serial, verdict in enumerate(verdicts or [])]
     if result is not None:
@@ -344,6 +386,7 @@ def replace_obtained_result(iteration_result, result, verdicts=None, err=None):
 
     current.delete()
     add_obtained_result(iteration_result, result, verdicts, err)
+    current_stats().incr('replaced_obtained_result')
 
 
 def get_expectation(
