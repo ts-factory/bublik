@@ -219,6 +219,15 @@ def add_import_id(run, import_id):
     )
 
 
+def has_import_id(run, import_id):
+    """Whether the run was imported by the import with this ID."""
+    return run.meta_results.filter(
+        meta__name='import_id',
+        meta__type='import',
+        meta__value=import_id,
+    ).exists()
+
+
 @MeasureTime('setting run count')
 def set_run_count(run, count_name, count_value):
     update_or_create_meta_result(
