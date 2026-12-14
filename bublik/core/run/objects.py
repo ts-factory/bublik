@@ -4,6 +4,7 @@
 from collections import Counter
 
 from django.core.exceptions import MultipleObjectsReturned, ObjectDoesNotExist
+from django.db import transaction
 from django.db.models import Count
 
 from bublik.core.config.services import ConfigServices
@@ -171,14 +172,48 @@ def add_meta_result(m_data, mr_data):
     MetaResult.objects.get_or_create(meta=meta, **mr_data)
 
 
+def point_meta_result(meta, mr_data, **meta_head):
+    """
+    Point the meta result matching meta_head (its name, and type if given)
+    at meta, creating it if the result has none. If the result has several,
+    one is kept.
+
+    Updaters of a result's metas take turns on the result's row, so they
+    never both create the meta result, and each one looks it up after the
+    one before has committed: what that one pointed it at, even a meta made
+    meanwhile, is found. The row lock is the only lock taken besides the
+    updated meta results: locking them by a SELECT ... FOR UPDATE through
+    bublik_meta, as update_or_create() does, would lock the shared Meta rows
+    too, and every import updating the same meta of its own run would wait
+    for the others to commit.
+    """
+    result = mr_data['result']
+    meta_filter = {f'meta__{k}': v for k, v in meta_head.items()}
+    with transaction.atomic():
+        # Never answered from django-cachalot: it does not cache FOR UPDATE.
+        list(
+            TestIterationResult.objects.select_for_update(no_key=True)
+            .filter(pk=result.pk)
+            .values_list('pk', flat=True),
+        )
+        pointed = MetaResult.objects.filter(**mr_data, **meta_filter).update(meta=meta)
+        if not pointed:
+            MetaResult.objects.create(**mr_data, meta=meta)
+        elif pointed > 1:
+            # Updaters that did not take turns yet could both create the
+            # meta result. All of them are the same link now.
+            same = MetaResult.objects.filter(**mr_data, meta=meta)
+            same.exclude(pk=same.earliest('pk').pk).delete()
+
+
 def update_or_create_meta_result(m_data, mr_data):
-    meta_head = {f'meta__{k}': m_data[k] for k in {'name', 'type'} & m_data.keys()}
+    meta_head = {k: m_data[k] for k in {'name', 'type'} & m_data.keys()}
 
     meta_serializer = serialize(MetaSerializer, m_data)
     meta, created = meta_serializer.get_or_create()
     if created:
         categorize_meta(meta)
-    MetaResult.objects.update_or_create(**mr_data, **meta_head, defaults={'meta': meta})
+    point_meta_result(meta, mr_data, **meta_head)
 
 
 def clear_meta_result(m_data, mr_data):
