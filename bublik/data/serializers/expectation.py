@@ -99,8 +99,7 @@ class ExpectationSerializer(HashedModelSerializer):
 
     @transaction.atomic
     def get_or_create(self):
-        e_hash = self.validated_data_and_hash.get('hash')
-        e = self.get_or_none(hash=e_hash)
+        e = self.validated_object
         if e:
             return e, False
 

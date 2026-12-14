@@ -49,6 +49,8 @@ class HashedModelSerializer(ModelSerializer):
         while True:
             data_hash = DeepHash(salted_data, hasher=hasher)[salted_data]
             obj = self.get_or_none(hash=data_hash)
+            # The object of the returned hash is kept, so that it isn't looked up again
+            self._hashed_object = obj
 
             if not obj:
                 return data_hash
@@ -88,8 +90,7 @@ class HashedModelSerializer(ModelSerializer):
         return super().create(self.validated_data_and_hash)
 
     def get_or_create(self):
-        hash_value = self.validated_data_and_hash.get('hash')
-        obj = self.get_or_none(hash=hash_value)
+        obj = self.validated_object
 
         if obj:
             return obj, False
@@ -103,6 +104,14 @@ class HashedModelSerializer(ModelSerializer):
             msg = 'You must call `.is_valid()` before accessing `.validated_data_and_hash`.'
             raise AssertionError(msg)
         return self._validated_data_and_hash
+
+    @property
+    def validated_object(self):
+        """The object with the hash of the validated data, or None if there is none."""
+        if not hasattr(self, '_validated_data_and_hash'):
+            msg = 'You must call `.is_valid()` before accessing `.validated_object`.'
+            raise AssertionError(msg)
+        return self._hashed_object
 
     def update_hash(self, hasher=DEFAULT_HASHER):
         if self.instance is None:
