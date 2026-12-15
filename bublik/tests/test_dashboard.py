@@ -12,6 +12,7 @@ from bublik.data.models import (
     MetaCategory,
     MetaResult,
     Project,
+    Reference,
     RunConclusion,
     RunStatus,
 )
@@ -108,3 +109,29 @@ class DashboardTest(TestCase):
             },
             other_run.id: {'value': 1},
         }
+
+    def test_a_column_leads_to_the_sources_of_its_run(self):
+        Config.objects.create(
+            type=ConfigTypes.GLOBAL,
+            name=GlobalConfigs.PER_CONF.name,
+            is_active=True,
+            content={'DASHBOARD_COLUMNS': [{'key': 'total', 'payload': 'go_source'}]},
+        )
+        reference = Reference.objects.create(name='logs', uri='https://logs/')
+        runs = [dashboard_run(self.project) for _ in range(2)]
+        for run in runs:
+            MetaResult.objects.create(
+                result=run,
+                meta=data.meta('log', f'run-{run.id}'),
+                reference=reference,
+            )
+
+        response = DashboardViewSet.as_view({'get': 'list'})(
+            APIRequestFactory().get('/', {'date': DATE}),
+        )
+
+        urls = {
+            row['context']['run_id']: row['row_cells']['total']['payload']['url']
+            for row in response.data['rows']
+        }
+        assert urls == {run.id: f'https://logs/run-{run.id}' for run in runs}
