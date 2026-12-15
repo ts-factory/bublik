@@ -42,6 +42,14 @@ def prepare_list_results(
 ):
     issues_by_result = build_issues_by_result(test_result['id'] for test_result in test_results)
 
+    report_config_ids = ReportService.get_most_recent_config_ids_by_runs(
+        list(
+            TestIterationResult.objects.filter(
+                id__in={test_result['run_id'] for test_result in test_results},
+            ),
+        ),
+    )
+
     results_to_response = []
     for test_result in test_results:
         run_id = test_result['run_id']
@@ -51,7 +59,7 @@ def prepare_list_results(
         result_finish = test_result['finish']
 
         # Handle expected result
-        test_result_obj = TestIterationResult.objects.select_related('project', 'test_run').get(
+        test_result_obj = TestIterationResult.objects.select_related('project').get(
             id=result_id,
         )
         expected_results_data = get_expected_results(test_result_obj)
@@ -85,9 +93,7 @@ def prepare_list_results(
             'project_name': test_result_obj.project.name,
             'result_id': result_id,
             'iteration_id': iteration_id,
-            'report_config_id': ReportService.get_most_recent_config_for_run_report(
-                test_result_obj.test_run,
-            ),
+            'report_config_id': report_config_ids[run_id],
             'issues': issues_by_result.get(result_id, []),
         }
 

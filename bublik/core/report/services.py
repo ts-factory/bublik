@@ -2,6 +2,8 @@
 # Copyright (C) 2024 OKTET Labs Ltd. All rights reserved.
 from __future__ import annotations
 
+from collections import defaultdict
+
 from django.core.exceptions import ObjectDoesNotExist
 from django.db.models import Count, Q, Subquery
 from rest_framework.exceptions import ValidationError
@@ -190,6 +192,65 @@ class ReportService:
         )
 
     @staticmethod
+    def get_configs_by_runs(runs) -> dict[int, list[RunReportConfigDTO]]:
+        """
+        Get available report configurations for several runs at once.
+
+        Args:
+            runs: TestIterationResult instances of the runs
+
+        Returns:
+            Dictionary mapping run IDs to lists of available report
+            configuration DTOs.
+        """
+        configs_by_projects = defaultdict(list)
+        for report_config in Config.objects.filter(
+            type='report',
+            project_id__in={run.project_id for run in runs},
+            is_active=True,
+        ):
+            configs_by_projects[report_config.project_id].append(report_config)
+
+        # Only the tests the configs configure can make one of them applicable,
+        # so the runs are not searched for any other test
+        configured_test_names = {
+            test_name
+            for report_configs in configs_by_projects.values()
+            for report_config in report_configs
+            for test_name in report_config.content.get('tests', {})
+        }
+        test_names_by_runs = defaultdict(set)
+        for run_id, test_name in (
+            TestIterationResult.objects.filter(
+                test_run__in=runs,
+                iteration__test__result_type=ResultType.conv(ResultType.TEST),
+                iteration__test__name__in=configured_test_names,
+            )
+            .values_list('test_run_id', 'iteration__test__name')
+            .distinct()
+        ):
+            test_names_by_runs[run_id].add(test_name)
+
+        return {
+            run.id: [
+                RunReportConfigDTO(
+                    id=report_config.id,
+                    name=report_config.name,
+                    version=report_config.version,
+                    project=report_config.project_id,
+                    description=report_config.description,
+                )
+                for report_config in configs_by_projects[run.project_id]
+                # a config is applicable to a run if it configures at least
+                # one test that actually ran
+                if test_names_by_runs[run.id].intersection(
+                    report_config.content.get('tests', {}),
+                )
+            ]
+            for run in runs
+        }
+
+    @staticmethod
     def get_configs_for_run_report(run) -> list[RunReportConfigDTO]:
         """
         Get available report configurations for a run.
@@ -200,62 +261,25 @@ class ReportService:
         Returns:
             List of available report configuration DTOs.
         """
-        iters = TestIterationResult.objects.filter(test_run=run)
-        test_names = list(
-            iters.filter(iteration__test__result_type=ResultType.conv(ResultType.TEST))
-            .distinct('iteration__test__name')
-            .values_list(
-                'iteration__test__name',
-                flat=True,
-            ),
-        )
-
-        active_report_configs = Config.objects.filter(
-            type='report',
-            project_id=run.project.id,
-            is_active=True,
-        )
-
-        run_report_configs = []
-        for report_config in active_report_configs:
-            report_config_content = report_config.content
-            # a config is applicable to a run if it configures at least
-            # one test that actually ran
-            report_config_test_names = report_config_content.get('tests', {}).keys()
-            if set(report_config_test_names).intersection(test_names):
-                run_report_configs.append(
-                    RunReportConfigDTO(
-                        id=report_config.id,
-                        name=report_config.name,
-                        version=report_config.version,
-                        project=report_config.project_id,
-                        description=report_config.description,
-                    ),
-                )
-
-        return run_report_configs
+        return ReportService.get_configs_by_runs([run])[run.id]
 
     @staticmethod
-    def get_most_recent_config_for_run_report(run) -> int | None:
+    def get_most_recent_config_ids_by_runs(runs) -> dict[int, int | None]:
         """
-        Get the ID of the most recent available report configuration for a run.
+        Get the IDs of the most recent available report configurations for
+        several runs at once.
 
         Args:
-            run: TestIterationResult instance
+            runs: TestIterationResult instances of the runs
 
         Returns:
-            ID of the most recent report config if available,
-            otherwise None if no configs exist.
+            Dictionary mapping run IDs to IDs of the most recent report
+            configs, None for runs with no available configs.
         """
-
-        run_report_configs = ReportService.get_configs_for_run_report(run)
-        if run_report_configs:
-            # get the ID of the most recent applicable config
-            return max(
-                run_report_configs,
-                key=lambda report_config: report_config.id,
-            ).id
-        return None
+        return {
+            run_id: max((report_config.id for report_config in report_configs), default=None)
+            for run_id, report_configs in ReportService.get_configs_by_runs(runs).items()
+        }
 
     @staticmethod
     def generate_report(run_id: int, config_id: int) -> ReportDTO:

@@ -2,15 +2,20 @@
 # Copyright (C) 2026 OKTET Labs Ltd. All rights reserved.
 
 from django.test import TestCase
+from rest_framework.test import APIRequestFactory
 
 from bublik.core.dashboard import DashboardService
 from bublik.data.models import (
+    Config,
+    ConfigTypes,
+    GlobalConfigs,
     MetaCategory,
     MetaResult,
     Project,
     RunConclusion,
     RunStatus,
 )
+from bublik.interfaces.api_v2.dashboard import DashboardViewSet
 from bublik.tests import classification_data as data
 
 
@@ -66,3 +71,40 @@ class DashboardTest(TestCase):
 
         assert rows[run.id]['row_cells']['Branch'] == {'value': 'mine'}
         assert rows[other_run.id]['row_cells']['Branch'] == {'value': 'theirs'}
+
+    def test_a_column_leads_to_the_report_of_its_run(self):
+        Config.objects.create(
+            type=ConfigTypes.GLOBAL,
+            name=GlobalConfigs.PER_CONF.name,
+            is_active=True,
+            content={'DASHBOARD_COLUMNS': [{'key': 'total', 'payload': 'go_report'}]},
+        )
+        report_config = Config.objects.create(
+            type=ConfigTypes.REPORT,
+            name='report',
+            project=self.project,
+            is_active=True,
+            content={'tests': {'ping': {}}},
+        )
+        tree = data.TestTree()
+        run, other_run = (dashboard_run(self.project) for _ in range(2))
+        data.result(run, data.iteration(tree.ping))
+        data.result(other_run, data.iteration(tree.reset))
+
+        response = DashboardViewSet.as_view({'get': 'list'})(
+            APIRequestFactory().get('/', {'date': DATE}),
+        )
+
+        cells = {
+            row['context']['run_id']: row['row_cells']['total'] for row in response.data['rows']
+        }
+        assert cells == {
+            run.id: {
+                'value': 1,
+                'payload': {
+                    'url': 'runs',
+                    'params': f'{run.id}/report/?config={report_config.id}',
+                },
+            },
+            other_run.id: {'value': 1},
+        }
