@@ -32,7 +32,7 @@ class SuppressionTest(TestCase):
 
     def _unexpected(self):
         return {
-            'stats': get_run_stats(self.run_row.id)['unexpected'],
+            'stats': get_run_stats(self.run_row)['unexpected'],
             'result': is_result_unexpected(self.failed),
             'listed': set(
                 models.TestIterationResult.objects.filter(test_run=self.run_row)

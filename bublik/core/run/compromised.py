@@ -8,6 +8,7 @@ from django.shortcuts import get_object_or_404
 
 from bublik.core.config.services import ConfigServices
 from bublik.core.queries import get_or_none
+from bublik.core.run.data import get_status_metas_by_runs
 from bublik.core.shortcuts import serialize
 from bublik.data.models import MetaResult, TestIterationResult
 from bublik.data.serializers import MetaResultSerializer
@@ -18,7 +19,7 @@ def is_run_compromised(run):
     if isinstance(run, (int, str)):
         run = get_or_none(TestIterationResult.objects, pk=run)
     if isinstance(run, TestIterationResult):
-        return bool(get_or_none(run.meta_results, meta__name='compromised'))
+        return get_status_metas_by_runs([run])[run.id].compromised
     return None
 
 
