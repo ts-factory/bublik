@@ -7,13 +7,13 @@ from django.db.models import F
 from django.db.models.fields import DateField
 from django.db.models.functions import Cast
 
-from bublik.core.cache import RunCache
 from bublik.core.config.services import ConfigServices
 from bublik.core.datetime_formatting import date_str_to_db
 from bublik.core.exceptions import UnprocessableEntityError
 from bublik.core.importruns.live.check import livelog_check_run_timeout
+from bublik.core.meta.categorization import group_by_runs_and_category
 from bublik.core.run.stats import get_states_by_runs
-from bublik.core.utils import dicts_groupby, get_difference
+from bublik.core.utils import get_difference
 from bublik.data import models
 from bublik.data.models import GlobalConfigs
 
@@ -76,7 +76,7 @@ class DashboardService:
         if project_id:
             runs = runs.filter(project_id=project_id)
 
-        runs = runs.select_related('project').prefetch_related('meta_results').distinct()
+        runs = list(runs.select_related('project').distinct())
 
         # Finish live runs that lost their import context before reading
         # their data, as finishing them sets their status
@@ -84,12 +84,17 @@ class DashboardService:
             livelog_check_run_timeout(run)
 
         states_by_runs = get_states_by_runs(runs)
+        metas_by_runs = DashboardService.get_metas_by_runs(runs, columns)
 
         # Build rows
         rows_data = []
         for run in runs:
             run_state = states_by_runs[run.id]
-            row_cells = DashboardService.prepare_row_data(run, columns, run_state.stats)
+            row_cells = DashboardService.prepare_row_data(
+                metas_by_runs.get(run.id, {}),
+                columns,
+                run_state.stats,
+            )
             rows_data.append(
                 {
                     'row_cells': row_cells,
@@ -192,12 +197,39 @@ class DashboardService:
                 format_value(item)
 
     @staticmethod
-    def prepare_row_data(run, columns, stats):
+    def get_metas_by_runs(runs, columns):
+        """
+        Get the metas of the column categories for all runs at once.
+
+        Args:
+            runs: List of TestIterationResult instances
+            columns: Dictionary mapping column keys to column label and payload
+
+        Returns:
+            Dictionary mapping run IDs to dictionaries mapping column keys
+            to lists of meta values
+        """
+
+        metabased_data = (
+            models.MetaResult.objects.filter(
+                result__in=runs,
+                meta__category__name__in=columns,
+                meta__category__project_id=F('result__project_id'),
+            )
+            .annotate(category=F('meta__category__name'), value=F('meta__value'))
+            .order_by('id')
+            .values('result_id', 'category', 'value')
+        )
+        return group_by_runs_and_category(metabased_data, columns, format_fn=None)
+
+    @staticmethod
+    def prepare_row_data(metabased_dict, columns, stats):
         """
         Prepare row cells data for a run.
 
         Args:
-            run: TestIterationResult instance
+            metabased_dict: Dictionary mapping column keys to lists of the run's
+                            meta values, as get_metas_by_runs() returns it for the run
             columns: Dictionary mapping column keys to column label and payload
             stats: Run statistics, as get_run_stats() returns them
 
@@ -205,31 +237,14 @@ class DashboardService:
             Dictionary with row cells data
         """
 
-        # Try cache first
-        cache = RunCache.by_obj(run, 'dashboard-v2')
-        row_data = cache.data
-
-        if not row_data:
-            # Get metabased data
-            metabased_data = list(
-                run.meta_results.select_related('meta')
-                .filter(
-                    meta__category__name__in=columns,
-                    meta__category__project_id=run.project.id,
-                )
-                .annotate(category=F('meta__category__name'), value=F('meta__value'))
-                .values('category', 'value'),
-            )
-            metabased_dict = dict(dicts_groupby(metabased_data, 'category'))
-
-            # Build cells
-            row_data = {}
-            extended_keys = ['total', 'total_expected', 'progress', 'unexpected']
-            for key, _col_settings in columns.items():
-                if key not in extended_keys:
-                    row_data[key] = metabased_dict.get(key, [])
-                else:
-                    row_data[key] = [{'value': stats.get(key, '')}]
+        # Build cells
+        row_data = {}
+        extended_keys = ['total', 'total_expected', 'progress', 'unexpected']
+        for key, _col_settings in columns.items():
+            if key not in extended_keys:
+                row_data[key] = metabased_dict.get(key, [])
+            else:
+                row_data[key] = [{'value': stats.get(key, '')}]
 
         # Normalize values (unwrap single-item lists)
         for key in list(row_data.keys()):
