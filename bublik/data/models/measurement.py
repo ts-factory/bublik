@@ -63,6 +63,7 @@ class Measurement(models.Model):
 
     class Meta:
         db_table = 'bublik_measurement'
+        indexes: ClassVar[list] = [models.Index(fields=['hash'])]
 
     def get_multiplier(self):
         for m in self.metas.all():

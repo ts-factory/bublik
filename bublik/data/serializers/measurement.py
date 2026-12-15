@@ -28,8 +28,7 @@ class MeasurementSerializer(HashedModelSerializer):
         fields = model.hashable
 
     def get_or_create(self):
-        measurement_hash = self.validated_data_and_hash.get('hash')
-        measurement = self.get_or_none(hash=measurement_hash)
+        measurement = self.validated_object
         if measurement:
             return measurement, False
 
@@ -96,8 +95,7 @@ class ViewSerializer(HashedModelSerializer):
         fields = model.hashable
 
     def get_or_create(self):
-        view_hash = self.validated_data_and_hash.get('hash')
-        view = self.get_or_none(hash=view_hash)
+        view = self.validated_object
         if view:
             return view, False
 

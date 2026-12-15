@@ -282,9 +282,11 @@ class _MetasCache(_ProjectSectionCache):
                 metaresult__result__test_run__isnull=True,
             ).distinct()
 
-            project_uncategorised_tags = project_tags.exclude(
-                id__in=project_tags.filter(category__project_id=project_id),
-            ).distinct()
+            # Found apart from the queries using them, as excluding the categorised
+            # tags in a nested subquery takes the database many seconds
+            project_uncategorised_tags = set(project_tags.values_list('id', flat=True)) - set(
+                tags.filter(category__project_id=project_id).values_list('id', flat=True),
+            )
 
             important_tags_data = project_tags.filter(
                 category__priority__range=(1, 3),
