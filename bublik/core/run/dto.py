@@ -115,6 +115,23 @@ class RunSummaryStats:
 
 
 @dataclass
+class RunStatusMetas:
+    status: str | None
+    compromised: bool
+    driver_unload: str | None
+
+
+@dataclass
+class RunState:
+    stats: dict
+    status: str | None
+    status_by_nok: str
+    compromised: bool
+    conclusion: str
+    conclusion_reason: str | None
+
+
+@dataclass
 class RunSummaryResult:
     id: int
     project_id: int
