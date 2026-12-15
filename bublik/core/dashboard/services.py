@@ -83,6 +83,11 @@ class DashboardService:
 
         runs = runs.select_related('project').prefetch_related('meta_results').distinct()
 
+        # Finish live runs that lost their import context before reading
+        # their data, as finishing them sets their status
+        for run in runs:
+            livelog_check_run_timeout(run)
+
         # Build rows
         rows_data = []
         for run in runs:
@@ -201,8 +206,6 @@ class DashboardService:
         Returns:
             Dictionary with row cells data
         """
-
-        livelog_check_run_timeout(run)
 
         # Try cache first
         cache = RunCache.by_obj(run, 'dashboard-v2')
