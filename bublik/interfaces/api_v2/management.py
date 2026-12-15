@@ -6,6 +6,7 @@ from django.template.response import TemplateResponse
 from django.views.decorators.cache import never_cache
 from rest_framework.decorators import api_view
 
+from bublik.core.logging import open_local_log
 from bublik.core.utils import get_local_log
 from bublik.data.models import Project
 from bublik.interfaces.celery import tasks
@@ -26,7 +27,7 @@ def local_logs(request, task_id):
 
     try:
         logpath = get_local_log(filename)
-        with open(logpath) as f:
+        with open_local_log(logpath) as f:
             text = f.read()
         return TemplateResponse(request, 'bublik/import_log.html', {'file': text})
 
