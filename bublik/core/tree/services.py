@@ -44,22 +44,23 @@ class TreeService:
 
         # Convert to linear dict format
         tree_dict = tree.to_linear_dict(with_data=True)
+        run_going = result.root.finish is None
 
-        return TreeDTO(
-            tree={
-                node_id: TreeNodeDTO(
-                    id=node['id'],
-                    start=node['start'],
-                    name=node['name'],
-                    entity=node['entity'],
-                    has_error=node['has_error'],
-                    skipped=node['skipped'],
-                    children=node.get('children'),
-                )
-                for node_id, node in tree_dict.items()
-            },
-            main_package=main_package,
-        )
+        nodes = {
+            node_id: TreeNodeDTO(
+                id=node['id'],
+                start=node['start'],
+                name=node['name'],
+                entity=node['entity'],
+                has_error=node['has_error'],
+                skipped=node['skipped'],
+                children=node.get('children'),
+                running=run_going and node.get('finish') is None,
+            )
+            for node_id, node in tree_dict.items()
+        }
+
+        return TreeDTO(tree=nodes, main_package=main_package)
 
     @staticmethod
     def get_tree_path(result_id: int) -> list[int]:

@@ -20,6 +20,8 @@ class TreeNodeDTO:
     has_error: bool
     skipped: bool
     children: list[int] | None = None
+    # Started, not finished, in a run that has not finished.
+    running: bool = False
 
 
 @dataclass

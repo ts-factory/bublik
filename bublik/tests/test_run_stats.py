@@ -75,10 +75,14 @@ class RunStatsTest(TestCase):
         self.assertEqual(ping['result_id'], first.id)
         self.assertEqual(ping['path'], ['suite', 'net', 'ping'])
 
-    def test_packages_with_nothing_to_count_are_left_out(self):
+    def test_packages_with_nothing_to_count_are_left_out_unless_going(self):
         self.assertIsNone(self.tree())
-        self.add(self.tests.ping).meta_results.all().delete()
-        self.assertIsNone(self.tree())
+        models.TestIterationResult.objects.filter(
+            id__in=[self.suite.id, self.net.id],
+        ).update(finish=None)
+        running = self.add(self.tests.ping)
+        running.meta_results.all().delete()
+        self.assertEqual(self.groups(), [('ping', {})])
 
     def test_only_results_meeting_all_requirements_are_counted(self):
         both, one = self.add(self.tests.ping), self.add(self.tests.ping)
@@ -101,3 +105,11 @@ class RunStatsTest(TestCase):
         for test in (self.tests.reset, self.tests.ping) * 5:
             self.add(test, 'FAILED', unexpected=True)
         self.assertEqual(queries(), few)
+
+    def test_stats_of_a_run_still_going_are_kept_for_moments(self):
+        live = data.run(self.project)
+        live.finish = None
+        live.save()
+        for key, kept in (('stats', {'total': 1}), ('stats_reqs', None)):
+            RunCache.by_obj(live, key).data = {'total': 1}
+            self.assertEqual(RunCache.by_obj(live, key).data, kept)

@@ -18,8 +18,11 @@ from bublik.core.live_logs.services import LiveLogsService
 from bublik.core.live_logs.spool import DatabaseBusyError, LiveLogsError, Spool
 from bublik.core.run.objects import set_run_import_mode
 from bublik.core.run.stats import (
+    generate_results_details,
+    get_run_stats_detailed,
     get_run_status,
 )
+from bublik.core.tree.services import TreeService
 from bublik.data.models import EventLog, MetaResult, Project, TestIterationResult
 from bublik.tests import live_logs_fixtures as fx
 from bublik.tests.test_live_logs_api import meta_data
@@ -226,6 +229,48 @@ class LiveFeedTest(LiveFeedTestCase):
         self.assertEqual(
             TestIterationResult.objects.filter(test_run=self.live_run()).count(), 3
         )
+
+
+class RunningResultTest(LiveFeedTestCase):
+    def test_the_running_test_is_marked_in_the_tree_and_the_results(self):
+        self.upload_to('first_row1')
+        results = self.results()
+        tree = TreeService.get_tree(self.live_run().id).tree
+        running = {tree[r.id].name: tree[r.id].running for r in results.values()}
+        self.assertEqual(running, {'suite': True, 'first': True})
+        rows = {row['name']: row for row in generate_results_details(results.values())}
+        self.assertTrue(rows['first']['running'])
+        self.assertIsNone(rows['first']['obtained_result']['result_type'])
+
+        self.upload_to('second_row1')
+        results = self.results()
+        tree = TreeService.get_tree(self.live_run().id).tree
+        self.assertFalse(tree[results['first'].id].running)
+        self.assertTrue(tree[results['second'].id].running)
+        rows = {row['name']: row for row in generate_results_details(results.values())}
+        self.assertFalse(rows['first']['running'])
+        self.assertTrue(rows['second']['running'])
+
+    def test_the_running_test_is_on_the_run_table_before_any_test_ends(self):
+        self.upload_to('first_row1')
+        stats = get_run_stats_detailed(self.live_run().id)
+        self.assertIsNotNone(stats)
+        self.assertEqual(stats['test_name'], 'suite')
+        self.assertEqual([child['test_name'] for child in stats['children']], ['first'])
+
+    def test_nothing_runs_in_a_finished_run(self):
+        self.upload(len(self.log))
+        tree = TreeService.get_tree(self.live_run().id).tree
+        self.assertFalse(any(node.running for node in tree.values()))
+        rows = generate_results_details(self.results().values())
+        self.assertFalse(any(row['running'] for row in rows))
+
+    def test_the_tree_api_sends_running(self):
+        self.upload_to('first_row1')
+        response = self.client.get(f'/api/v2/tree/{self.live_run().id}/')
+        self.assertEqual(response.status_code, 200)
+        first = self.results()['first']
+        self.assertIs(response.json()['tree'][str(first.id)]['running'], True)
 
 
 class LiveFeedFailureTest(LiveFeedTestCase):

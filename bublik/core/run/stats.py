@@ -123,7 +123,10 @@ def generate_result(result, period, path, run_results):
             for name, count in child_info['stats'].items():
                 stats[name] += count
 
-    return info if any(stats.values()) else None
+    # A package that is still going is shown while a test runs in it,
+    # before any of its tests has a result to count
+    is_going = result.finish is None and info['children']
+    return info if any(stats.values()) or is_going else None
 
 
 def get_run_stats_detailed_with_comments(run_id, requirements):
@@ -556,6 +559,7 @@ def generate_results_details(test_results):
             'project_name': project.name if project else None,
             'iteration_id': iteration_id,
             'start': test_result.start,
+            'running': test_result.finish is None and test_result.root.finish is None,
             'obtained_result': obtained_result_data,
             'expected_results': expected_results_data,
             'artifacts': artifacts,

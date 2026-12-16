@@ -16,6 +16,9 @@ class TreeNodeSerializer(serializers.Serializer):
     )
     has_error = serializers.BooleanField()
     skipped = serializers.BooleanField()
+    running = serializers.BooleanField(
+        help_text='Started and not finished, in a run that has not finished',
+    )
     children = serializers.ListField(
         child=serializers.IntegerField(),
         required=False,
