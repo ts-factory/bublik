@@ -6,7 +6,6 @@ import json
 
 from django.conf import settings
 from django.contrib.postgres.aggregates import ArrayAgg
-from django.core.exceptions import ObjectDoesNotExist
 from django.db import models
 from django.db.models import (
     BooleanField,
@@ -54,6 +53,7 @@ from bublik.core.run.dto import (
 )
 from bublik.core.run.external_links import is_http_url, shorten_url
 from bublik.core.run.filter_expression import filter_by_expression
+from bublik.core.run.results import RunResults
 from bublik.core.run.tests_organization import build_test_paths
 from bublik.core.utils import key_value_dict_transforming, key_value_list_transforming
 from bublik.data.models import (
@@ -80,160 +80,50 @@ def get_children(parent, test_results=TestIterationResult.objects, q=None):
     return test_results.filter(query).order_by('start')
 
 
-def passed(results):
-    return results.filter(meta_results__meta=Meta.passed)
-
-
-def failed(results):
-    return results.filter(meta_results__meta=Meta.failed)
-
-
-def skipped(results):
-    return results.filter(meta_results__meta__in=Meta.skipped)
-
-
-def abnormal(results):
-    return results.filter(meta_results__meta__in=Meta.abnormal)
-
-
-def generate_result(
-    test_iter_res,
-    parent,
-    period,
-    path,
-    info,
-    objectives,
-    run_results,
-    available_req_metas,
-):
-    test = test_iter_res.iteration.test
-    test_name = test.name
-    path = [*path, test_name]
-    parent_id = test_iter_res.parent_package.id if test_iter_res.parent_package else None
-
-    test_iter_res_info = {
-        'result_id': test_iter_res.id,
-        'exec_seqno': test_iter_res.exec_seqno,
-        'parent_id': parent_id,
-        'type': test.get_result_type_display(),
-        'test_id': test.id,
-        'test_name': test_name,
+def generate_result(result, period, path, run_results):
+    path = [*path, result.test_name]
+    stats = {
+        'passed': 0,
+        'failed': 0,
+        'passed_unexpected': 0,
+        'failed_unexpected': 0,
+        'skipped': 0,
+        'skipped_unexpected': 0,
+        'abnormal': 0,
+    }
+    info = {
+        'result_id': result.id,
+        'exec_seqno': result.exec_seqno,
+        'parent_id': result.parent_id,
+        'type': ResultType.inv(result.result_type),
+        'test_id': result.test_id,
+        'test_name': result.test_name,
         'period': period_to_str(period),
         'path': path,
-        'objective': objectives.get(test_iter_res.id, ''),
+        'objective': run_results.objectives.get(result.id, ''),
         'children': [],
-        'stats': {
-            'passed': 0,
-            'failed': 0,
-            'passed_unexpected': 0,
-            'failed_unexpected': 0,
-            'skipped': 0,
-            'skipped_unexpected': 0,
-            'abnormal': 0,
-        },
+        'stats': stats,
     }
 
-    if ResultType.inv(test_iter_res.iteration.test.result_type) == ResultType.TEST:
-        finish_filter = {}
-        if period[1] is not None:
-            finish_filter['finish__lte'] = period[1]
+    if info['type'] == ResultType.TEST:
+        iterations = list(run_results.iterations(result, period))
+        for iteration in iterations:
+            for verdict in run_results.verdicts[iteration.id]:
+                # There is no count of abnormal results that are unexpected
+                if iteration.id in run_results.unexpected and verdict != 'abnormal':
+                    stats[f'{verdict}_unexpected'] += 1
+                else:
+                    stats[verdict] += 1
+        return info if iterations else None
 
-        test_iterations = run_results.filter(
-            iteration__test__name=test_iter_res.iteration.test.name,
-            parent_package=parent,
-            start__gte=period[0],
-            **finish_filter,
-        )
+    for child, child_period in run_results.children_with_periods(result):
+        child_info = generate_result(child, child_period, path, run_results)
+        if child_info:
+            info['children'].append(child_info)
+            for name, count in child_info['stats'].items():
+                stats[name] += count
 
-        # filter tests by requirements
-        for req_meta in available_req_metas:
-            test_iterations = test_iterations.filter(meta_results__meta=req_meta)
-
-        if not test_iterations:
-            test_iter_res_info = None
-        else:
-            all_passed = passed(test_iterations).count()
-            all_failed = failed(test_iterations).count()
-            all_skipped = skipped(test_iterations).count()
-            all_abnormal = abnormal(test_iterations).count()
-
-            # Subtract effectively-expected results (stamped by an expected rule
-            # on an open issue) from the unexpected set.
-            unexpected = (
-                test_iterations.filter(meta_results__meta__type='err')
-                .exclude(Exists(suppressed_subquery()))
-                .distinct()
-            )
-
-            passed_unexpected = passed(unexpected).distinct().count()
-            failed_unexpected = failed(unexpected).distinct().count()
-            skipped_unexpected = skipped(unexpected).distinct().count()
-
-            test_iter_res_info['stats']['passed'] = all_passed - passed_unexpected
-            test_iter_res_info['stats']['failed'] = all_failed - failed_unexpected
-            test_iter_res_info['stats']['passed_unexpected'] = passed_unexpected
-            test_iter_res_info['stats']['failed_unexpected'] = failed_unexpected
-            test_iter_res_info['stats']['skipped'] = all_skipped - skipped_unexpected
-            test_iter_res_info['stats']['skipped_unexpected'] = skipped_unexpected
-            test_iter_res_info['stats']['abnormal'] = all_abnormal
-
-    else:
-        children = run_results.filter(parent_package=test_iter_res)
-
-        prev_child = None
-        for child in children:
-            if prev_child:
-                prev_child_name = prev_child['test_iter_obj'].iteration.test.name
-                child_name = child.iteration.test.name
-                child_result_type = child.iteration.test.result_type
-                if prev_child_name == child_name and child_result_type == ResultType.conv(
-                    ResultType.TEST,
-                ):
-                    prev_child['finish'] = child.finish
-                    continue
-
-                generate_result(
-                    prev_child['test_iter_obj'],
-                    test_iter_res,
-                    (prev_child['start'], prev_child['finish']),
-                    path,
-                    prev_child['info'],
-                    objectives,
-                    run_results,
-                    available_req_metas,
-                )
-
-            prev_child = {
-                'test_iter_obj': child,
-                'info': test_iter_res_info,
-                'start': child.start,
-                'finish': child.finish,
-            }
-
-        if prev_child:
-            generate_result(
-                prev_child['test_iter_obj'],
-                test_iter_res,
-                (prev_child['start'], prev_child['finish']),
-                path,
-                prev_child['info'],
-                objectives,
-                run_results,
-                available_req_metas,
-            )
-
-        if sum(test_iter_res_info['stats'].values()) == 0:
-            test_iter_res_info = None
-
-    if info:
-        if test_iter_res_info:
-            info['children'].append(test_iter_res_info)
-            for result in info['stats']:
-                info['stats'][result] += test_iter_res_info['stats'][result]
-    else:
-        info = test_iter_res_info
-
-    return info
+    return info if any(stats.values()) else None
 
 
 def get_run_stats_detailed_with_comments(run_id, requirements):
@@ -298,42 +188,23 @@ def get_run_stats_detailed(run_id, requirements=None):
         run_stats = stats_cache.data
     # Recalculate statistics if they are not cached or do not match the given requirements
     if not run_stats or (requirements and requirements != requirements_cached):
-        run_results = (
-            TestIterationResult.objects.filter(test_run=run_id)
-            .order_by('start')
-            .select_related('iteration__test')
+        # get metadata matching passed requirements for further test filtering
+        requirement_metas = list(
+            Meta.objects.filter(type='requirement', value__in=requirements),
         )
-        main_package = run_results.filter(parent_package__isnull=True).first()
+        if len(requirement_metas) != len(requirements):
+            return None
+
+        run_results = RunResults(run_id, requirement_metas)
+        main_package = next(iter(run_results.children[None]), None)
         if not main_package:
             return None
 
-        # get objectives for all run iterations at once
-        objectives = dict(
-            Meta.objects.filter(
-                metaresult__result__test_run=run_id,
-                type='objective',
-            ).values_list('metaresult__result__id', 'value'),
-        )
-
-        # get metadata matching passed requirements for further test filtering
-        available_req_metas = []
-        for requirement in requirements:
-            try:
-                available_req_metas.append(
-                    Meta.objects.get(type='requirement', value=requirement),
-                )
-            except ObjectDoesNotExist:
-                return None
-
         run_stats = generate_result(
-            test_iter_res=main_package,
-            parent=None,
-            period=(main_package.start, main_package.finish),
-            path=[],
-            info=None,
-            objectives=objectives,
-            run_results=run_results,
-            available_req_metas=available_req_metas,
+            main_package,
+            (main_package.start, main_package.finish),
+            [],
+            run_results,
         )
 
         stats_cache.data = (
@@ -356,13 +227,7 @@ def get_tests_comments(run_id):
         ], ...
     }
     """
-    test_ids = list(
-        (
-            TestIterationResult.objects.filter(test_run=run_id)
-            .order_by('start')
-            .select_related('iteration__test')
-        ).values_list('iteration__test__id', flat=True),
-    )
+    test_ids = TestIterationResult.objects.filter(test_run=run_id).values('iteration__test')
     project_id = (
         TestIterationResult.objects.filter(id=run_id)
         .values_list('project__id', flat=True)
