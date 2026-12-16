@@ -17,6 +17,7 @@ from bublik.core.importruns.utils import MeasureTime
 from bublik.core.logging import get_task_or_server_logger
 from bublik.core.meta.categorization import categorize_meta
 from bublik.core.queries import get_or_none
+from bublik.core.run.objects import same_meta_ids
 from bublik.core.shortcuts import serialize
 from bublik.core.utils import find_dict_in_list, get_difference
 from bublik.data.models import GlobalConfigs, Meta, MetaResult, Project
@@ -266,7 +267,7 @@ class MetaData:
                 logger.info(f'the run status is {meta.value}')
                 MetaResult.objects.update_or_create(
                     result=run,
-                    meta__name=name,
+                    meta_id__in=same_meta_ids(name=name),
                     defaults={'meta': meta},
                 )
                 self.status_meta = m_data

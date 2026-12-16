@@ -17,6 +17,7 @@ from bublik.core.run.utils import prepare_date
 from bublik.core.shortcuts import serialize
 from bublik.data.models import (
     GlobalConfigs,
+    Meta,
     MetaResult,
     Reference,
     ResultType,
@@ -178,14 +179,28 @@ def add_meta_result(m_data, mr_data):
     MetaResult.objects.get_or_create(meta=meta, **mr_data)
 
 
+def same_meta_ids(**meta_head):
+    """
+    The ids of the metas matching meta_head, for update_or_create to lock a
+    result's meta results by: filtering them through bublik_meta in that
+    query would lock the shared Meta rows too, so every import updating the
+    same meta of its own run would wait for the others to commit.
+    """
+    return list(Meta.objects.filter(**meta_head).values_list('id', flat=True))
+
+
 def update_or_create_meta_result(m_data, mr_data):
-    meta_head = {f'meta__{k}': m_data[k] for k in {'name', 'type'} & m_data.keys()}
+    meta_head = {k: m_data[k] for k in {'name', 'type'} & m_data.keys()}
 
     meta_serializer = serialize(MetaSerializer, m_data)
     meta, created = meta_serializer.get_or_create()
     if created:
         categorize_meta(meta)
-    MetaResult.objects.update_or_create(**mr_data, **meta_head, defaults={'meta': meta})
+    MetaResult.objects.update_or_create(
+        **mr_data,
+        meta_id__in=same_meta_ids(**meta_head),
+        defaults={'meta': meta},
+    )
 
 
 def clear_meta_result(m_data, mr_data):
