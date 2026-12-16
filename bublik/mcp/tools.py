@@ -49,6 +49,7 @@ from bublik.core.server import ServerService
 from bublik.core.server.dto import RepoRevisionsDTO  # noqa: TC001
 from bublik.core.tree.services import TreeService
 from bublik.data.serializers import ConfigSerializer, IssueRuleSerializer, IssueSerializer
+from bublik.interfaces.api_v2.dashboard.serializers import DashboardResponseSerializer
 from bublik.interfaces.api_v2.history.serializers import (
     HistoryGroupedResponseSerializer,
     HistoryListResponseSerializer,
@@ -323,11 +324,11 @@ async def get_dashboard(
     """
     Get dashboard data for a date, by default the latest one with runs.
 
-    Returns the same format as /api/v2/dashboard/ endpoint with:
+    Returns the dashboard data with:
     - date: The dashboard date (None when there are no runs at all)
     - rows: List of {row_cells, context} for each run
     - header: Column definitions
-    - payload: Handler descriptions
+    - payload: Empty mapping (UI handlers are applied only in the API)
 
     Args:
         date: Date in yyyy-mm-dd format (e.g., '2024-01-15'); omit it for
@@ -358,11 +359,12 @@ async def get_dashboard(
             return {'date': None, 'rows': [], 'header': [], 'payload': {}}
 
     sort_config = sort_by.split(',') if sort_by else None
-    return await sync_to_async(DashboardService.get_dashboard_data)(
+    data = await sync_to_async(DashboardService.get_dashboard_data)(
         date=date,
         project_id=project_id,
         sort_config=sort_config,
     )
+    return dict(DashboardResponseSerializer(data).data)
 
 
 # Log tools
