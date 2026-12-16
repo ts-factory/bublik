@@ -17,6 +17,7 @@ from bublik.core.importruns.live.check import livelog_check_run_timeout
 from bublik.core.live_logs import feed, imports
 from bublik.core.live_logs.services import LiveLogsService
 from bublik.core.live_logs.spool import DatabaseBusyError, LiveLogsError, Spool
+from bublik.core.result.services import ResultService
 from bublik.core.run.objects import set_run_import_mode
 from bublik.core.run.stats import (
     generate_results_details,
@@ -251,6 +252,22 @@ class RunningResultTest(LiveFeedTestCase):
         rows = {row['name']: row for row in generate_results_details(results.values())}
         self.assertFalse(rows['first']['running'])
         self.assertTrue(rows['second']['running'])
+
+    def test_the_running_test_is_an_incomplete_result_so_far(self):
+        self.upload_to('second_row1')
+        results = self.results()
+        parent = results['suite'].id
+
+        def names(statuses):
+            listed = ResultService.list_results(parent_id=parent, results=statuses)
+            return sorted(result.iteration.test.name for result in listed)
+
+        self.assertEqual(names('PASSED;FAILED;INCOMPLETE'), ['first', 'second'])
+        self.assertEqual(names('INCOMPLETE'), ['second'])
+        self.assertEqual(names('PASSED;FAILED'), ['first'])
+
+        self.upload(len(self.log))
+        self.assertEqual(names('INCOMPLETE'), [])
 
     def test_the_running_test_is_on_the_run_table_before_any_test_ends(self):
         self.upload_to('first_row1')

@@ -39,6 +39,17 @@ from bublik.data import models
 UNSET = object()
 
 
+def _with_status(statuses):
+    """What picks the results with one of these statuses. A result of a run
+    still going that has not ended has no status yet: it is INCOMPLETE so far,
+    as the UI shows it.
+    """
+    matches = Q(meta_results__meta__type='result', meta_results__meta__value__in=statuses)
+    if 'INCOMPLETE' in statuses:
+        matches |= Q(finish__isnull=True, test_run__finish__isnull=True)
+    return matches
+
+
 def _resolve_issue(issue_ref, result, actor):
     """The issue an ID names, or the one the given fields create in the result's project."""
     if isinstance(issue_ref, int) or (isinstance(issue_ref, str) and str(issue_ref).isdigit()):
@@ -731,10 +742,7 @@ class ResultService:
             diff = get_difference(results_list, models.ResultStatus.all_statuses())
             if diff:
                 errors.append(f'Unknown result results: {diff}')
-            queryset = queryset.filter(
-                meta_results__meta__type='result',
-                meta_results__meta__value__in=results_list,
-            )
+            queryset = queryset.filter(_with_status(results_list))
 
         if errors:
             raise ValidationError(errors)
