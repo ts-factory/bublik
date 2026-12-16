@@ -32,6 +32,7 @@ from bublik.core.live_logs.spool import (
     Spool,
     SpoolNotFoundError,
 )
+from bublik.core.live_logs.sweep import maybe_sweep
 from bublik.core.log.tools import LogGenerationError, run_tool
 from bublik.data.models import ResultType, TestIterationResult
 
@@ -133,6 +134,7 @@ def tail(run_id, result_id=None, after: str | None = None, limit=None) -> TailDT
     :class:`LiveLogsError` for a result of another run, a bad cursor or limit,
     and :class:`LogBusyError` if too many requests' rows are being made.
     """
+    maybe_sweep()
     limit = _limit(limit)
     cursor = Cursor.parse(after)
     run, spool = _live_run(run_id)

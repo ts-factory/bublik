@@ -442,8 +442,8 @@ def importruns(
 
 
 # Seconds before a live import whose run another import is busy with tries
-# again, and how many times it does: for an hour, then a later upload
-# queues one again.
+# again, and how many times it does: for an hour, then a later upload or the
+# sweep queues one again.
 LIVE_IMPORT_BUSY_RETRY = 2
 LIVE_IMPORT_BUSY_TRIES = 1800
 

@@ -13,19 +13,23 @@ is answered, by a Celery task, or before, with ``LIVE_LOGS_IMPORT=inline``
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass, field
 import time
 import zlib
 
 from bublik.core.exceptions import get_safe_error_message
-from bublik.core.live_logs import config, feed, imports
+from bublik.core.live_logs import config, feed, imports, sweep
 from bublik.core.live_logs.spool import (
     ChunkTooLargeError,
     LiveLogsError,
     Spool,
+    SpoolBusyError,
     SpoolNotFoundError,
+    SpoolState,
     run_subpath,
 )
+from bublik.core.live_logs.sweep import maybe_sweep
 from bublik.core.run.metadata import MetaData
 from bublik.data.models import Project
 
@@ -149,11 +153,29 @@ def _gunzip(body: bytes, limit: int) -> bytes:
             return bytes(data)
 
 
+def _check_not_taken_over(spool: Spool, state: SpoolState, *, import_locked: bool) -> None:
+    """Delete the spool of a run its final import took over, and say so; hold the upload lock.
+
+    Without the import lock it is deleted only if no import holds it; the
+    import, or the sweep, deletes it otherwise.
+    """
+    if sweep.taken_over(spool, state.run_id):
+        if import_locked:
+            spool.delete()
+        else:
+            with suppress(SpoolBusyError), spool.import_lock(timeout=0):
+                spool.delete()
+        msg = 'the final logs of this run are imported; live uploads are over'
+        raise SpoolNotFoundError(message=msg)
+
+
 def _append(spool: Spool, offset: int, data: bytes, stored: bytes | None) -> LiveAppendDTO:
     """Append a chunk to the run's log, holding the locks it needs; import it."""
+    maybe_sweep()
     if imports.inline():
         with spool.import_lock(), spool.lock():
             state = spool.read_state()
+            _check_not_taken_over(spool, state, import_locked=True)
             before = spool.raw_size()
             size = spool.append(offset, data, stored)
             if size > before:
@@ -162,6 +184,7 @@ def _append(spool: Spool, offset: int, data: bytes, stored: bytes | None) -> Liv
         return LiveAppendDTO(offset=size, run_id=state.run_id)
     with spool.lock():
         state = spool.read_state()
+        _check_not_taken_over(spool, state, import_locked=False)
         size = spool.append(offset, data, stored)
         # The chunk table's time is the time of the upload: the state is the import's.
         wake = size > state.scanned and imports.mark_pending(spool)
@@ -239,6 +262,7 @@ class LiveLogsService:
         spool = _spool(key)
         with spool.import_lock(), spool.lock():
             state = spool.read_state()
+            _check_not_taken_over(spool, state, import_locked=True)
             if not imports.inline():
                 imports.clear_pending(spool)
                 state = imports.catch_up(spool)

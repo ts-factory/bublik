@@ -110,6 +110,22 @@ def live_spool(run: TestIterationResult) -> Spool | None:
     return Spool.for_run(run.id)
 
 
+def mark_used(spool: Spool) -> None:
+    """Note that the run's pages were asked for, for the sweep of unused caches."""
+    path = os.path.join(spool.dir, PAGES_LOCK)
+    with suppress(OSError):
+        with open(path, 'a'):
+            pass
+        os.utime(path)
+
+
+def last_used(spool: Spool) -> float | None:
+    try:
+        return os.stat(os.path.join(spool.dir, PAGES_LOCK)).st_mtime
+    except OSError:
+        return None
+
+
 def is_live_run(run: TestIterationResult) -> bool:
     return live_spool(run) is not None
 
@@ -171,6 +187,10 @@ def open_page(spool: Spool, item: str) -> LogItem | None:
     as many pages are being made as may be at once, and
     ``FileNotFoundError`` if the spool goes meanwhile.
     """
+    # Imported here: the sweep needs this module.
+    from bublik.core.live_logs.sweep import maybe_sweep  # noqa: PLC0415
+
+    maybe_sweep()
     if RESOURCE_RE.fullmatch(item):
         with suppress(FileNotFoundError):
             return _open(os.path.join(spool.dir, *item.split('/')))
@@ -178,6 +198,7 @@ def open_page(spool: Spool, item: str) -> LogItem | None:
     match = PAGE_RE.fullmatch(item)
     if match is None or match['dir'] != match['ext']:
         return None
+    mark_used(spool)
     state = spool.read_state()
     if match['id'] is not None:
         node = int(match['id'])
@@ -190,7 +211,7 @@ def open_page(spool: Spool, item: str) -> LogItem | None:
         complete = False
 
     kept = os.path.join(spool.dir, match['dir'], f'{match["name"]}.{match["ext"]}')
-    # A page may go between a check and the open: just open it.
+    # The sweep may drop a page between a check and the open: just open it.
     if complete:
         with suppress(FileNotFoundError):
             return _open(kept)

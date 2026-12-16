@@ -183,6 +183,14 @@ class MetaData:
             msg = f"meta can't have the following fields: {','.join(diff)}"
             raise ImportrunsError(message=msg)
 
+    def add_project_meta(self):
+        """Make the project given apart from the metas one of them, if none is."""
+        if not find_dict_in_list({'name': 'PROJECT'}, self.metas):
+            self.metas = [
+                *self.metas,
+                {'name': 'PROJECT', 'type': 'label', 'value': self.project.name},
+            ]
+
     def __parse_timestamps(self):
         start_meta = find_dict_in_list({'name': 'START_TIMESTAMP'}, self.metas)
         if start_meta and 'value' in start_meta:

@@ -7,10 +7,13 @@ from unittest import mock
 
 from django.test.utils import override_settings
 
+from bublik.core.importruns import ImportMode
 from bublik.core.live_logs import feed, imports
 from bublik.core.live_logs import spool as spool_module
 from bublik.core.live_logs.services import LiveLogsService
-from bublik.core.live_logs.spool import Spool, SpoolBusyError
+from bublik.core.live_logs.spool import Spool, SpoolBusyError, SpoolNotFoundError
+from bublik.core.live_logs.sweep import sweep
+from bublik.core.run.objects import set_run_import_mode
 from bublik.core.run.stats import get_run_status
 from bublik.data.models import EventLog, TaskExecution, TestIterationResult
 from bublik.interfaces.celery import app
@@ -18,6 +21,7 @@ from bublik.interfaces.celery import tasks as celery_tasks
 
 # Modules, not their test classes: a class imported here would run here too.
 from bublik.tests import test_live_logs_feed as feed_tests
+from bublik.tests import test_live_logs_sweep as sweep_tests
 
 
 ENQUEUE = imports.enqueue
@@ -179,6 +183,16 @@ class BackgroundAppendTest(BackgroundImportTestCase):
         self.spool.delete()
         self.run_task()
 
+    def test_the_sweep_queues_the_import_of_a_run_whose_task_was_lost(self):
+        self.upload_to('engine')
+        self.assertEqual(sweep().woken, 0)
+        then = time.time() - imports.PENDING_STALE - 1
+        os.utime(self.spool.path(imports.PENDING), (then, then))
+        self.assertEqual(sweep().woken, 1)
+        self.assertEqual(self.enqueue.call_count, 2)
+        self.run_task()
+        self.assertEqual(sweep().woken, 0)
+
     def test_an_upload_does_not_write_the_state(self):
         self.upload_to('engine')
         self.run_task()
@@ -220,6 +234,40 @@ class BackgroundAbortTest(BackgroundImportTestCase):
         short = mock.patch.object(spool_module, 'LOCK_TIMEOUT', 0.1)
         with self.spool.import_lock(), short, self.assertRaises(SpoolBusyError):
             LiveLogsService.abort(self.key)
+
+
+class BackgroundHandOverTest(BackgroundImportTestCase):
+    final_import = sweep_tests.HandOverTest.final_import
+
+    def test_a_task_queued_before_the_hand_over_finds_the_spool_gone(self):
+        self.upload_to('engine')
+        self.run_task()
+        self.upload_to('first_end')
+        self.final_import()
+        self.assertFalse(self.spool.exists())
+        self.run_task()
+
+    def test_a_spool_an_import_is_busy_with_is_deleted_by_the_next_import(self):
+        self.upload_to('engine')
+        self.run_task()
+        with self.spool.import_lock():
+            self.final_import()
+            self.assertTrue(self.spool.exists())
+            # An upload meanwhile is refused; the spool is left to the import.
+            with self.assertRaises(SpoolNotFoundError):
+                self.upload_to('first_end')
+            self.assertTrue(self.spool.exists())
+        self.run_task()
+        self.assertFalse(self.spool.exists())
+
+    def test_an_import_after_the_take_over_feeds_nothing(self):
+        self.upload_to('suite_start')
+        self.run_task()
+        self.upload_to('first_end')
+        set_run_import_mode(self.live_run(), ImportMode.SOURCE)
+        with mock.patch.object(imports.sweep, 'taken_over', return_value=False):
+            self.run_task()
+        self.assertEqual(set(self.results()), {'suite'})
 
 
 @override_settings(LIVE_LOGS_IMPORT='inline')

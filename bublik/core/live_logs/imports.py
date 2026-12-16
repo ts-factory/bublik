@@ -12,12 +12,12 @@ each in one transaction (:func:`catch_up`), until it has caught up.
 
 - **One import of a run at a time, in order.** An import holds the run's
   import lock, not its upload lock, so uploads never wait for one. Only
-  what holds the import lock writes the run's state (an import, an abort);
-  an upload writes only the raw log, whose time is the time of the last
-  upload (:meth:`.Spool.last_upload`).
+  what holds the import lock writes the run's state (an import, an abort,
+  the sweep); an upload writes only the raw log, whose time is the time of
+  the last upload (:meth:`.Spool.last_upload`).
 - **One task queued per run.** An upload makes ``.import-pending`` in the
   run's directory and queues a task only if it was not there
-  (:func:`mark_pending`). The task removes it, holding the import lock, before it
+  (:func:`wake`). The task removes it, holding the import lock, before it
   looks at how far the log goes: bytes appended after that queue another
   task, and none are left unimported.
 - **Uploads go into one import.** A task starts ``LIVE_LOGS_IMPORT_DELAY``
@@ -27,8 +27,8 @@ each in one transaction (:func:`catch_up`), until it has caught up.
   workers do not keep up, the wait grows (:mod:`.pace`).
 - **A lost task is queued again.** A task that is never run (a worker that
   died, a broker that lost it) leaves the mark behind; once it is older than
-  :data:`PENDING_STALE` seconds, the next upload queues a task again. A task
-  too many finds nothing to import.
+  :data:`PENDING_STALE` seconds, the next upload, or the sweep, queues a task
+  again. A task too many finds nothing to import.
 
 With ``LIVE_LOGS_IMPORT=inline`` an upload imports its bytes itself, holding
 both locks, before it answers (:func:`import_inline`).
@@ -41,8 +41,8 @@ import os
 import time
 from typing import TYPE_CHECKING
 
-from bublik.core.live_logs import config, feed, pace
-from bublik.core.live_logs.spool import Spool, SpoolNotFoundError
+from bublik.core.live_logs import config, feed, pace, sweep
+from bublik.core.live_logs.spool import LiveLogsError, Spool, SpoolBusyError, SpoolNotFoundError
 from bublik.core.logging import get_task_or_server_logger
 
 
@@ -130,11 +130,19 @@ def clear_pending(spool: Spool) -> None:
         os.unlink(spool.path(PENDING))
 
 
+def pending_since(spool: Spool) -> float | None:
+    """When a task was last queued for the run's uploads, if one is pending."""
+    try:
+        return os.stat(spool.path(PENDING)).st_mtime
+    except FileNotFoundError:
+        return None
+
+
 def enqueue(spool: Spool) -> bool:
     """Queue a task to import the run's uploads; whether it is queued.
 
-    A task that cannot be queued leaves no mark: the next upload
-    queues one.
+    A task that cannot be queued leaves no mark: the next upload, or the
+    sweep, queues one.
     """
     # The tasks module imports the whole of Bublik's import code.
     from bublik.interfaces.celery.tasks import live_import  # noqa: PLC0415
@@ -156,11 +164,34 @@ def enqueue(spool: Spool) -> bool:
     return True
 
 
+def wake(spool: Spool) -> bool:
+    """Have the run's uploads imported in the background; whether a task was queued.
+
+    Unlike :func:`mark_pending`, takes the upload lock itself.
+    """
+    try:
+        with spool.lock():
+            if not mark_pending(spool):
+                return False
+    except LiveLogsError:
+        return False
+    return enqueue(spool)
+
+
+def behind(spool: Spool, state: SpoolState) -> bool:
+    """Whether the run has bytes received and not imported that no task will import."""
+    if state.scan_error or state.scanned >= spool.raw_size():
+        return False
+    since = pending_since(spool)
+    return since is None or time.time() - since > PENDING_STALE
+
+
 def run(subpath: str) -> None:
     """The task: import everything the run has received.
 
     Raises :class:`.SpoolBusyError` if another import of the run holds its
-    import lock. A run that is gone is left.
+    import lock. A run that is gone is left, and the spool of a run its
+    final import took over is deleted.
     """
     spool = Spool.from_subpath(subpath)
     if spool is None:
@@ -169,6 +200,12 @@ def run(subpath: str) -> None:
     try:
         with spool.import_lock(timeout=0):
             clear_pending(spool)
+            state = spool.read_state()
+            if sweep.taken_over(spool, state.run_id):
+                # An upload busy with it finds it taken over, and so does the sweep.
+                with suppress(SpoolBusyError), spool.lock(timeout=0):
+                    spool.delete()
+                return
             catch_up(spool)
     except SpoolNotFoundError:
         return

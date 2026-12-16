@@ -28,10 +28,10 @@ def livelog_check_run_timeout(run):
         return False
 
     # A run fed from uploads of its log keeps its state in the live logs
-    # spool. Such a run is linked to its spool before it is committed. With
-    # live logs on, a process that does not see the spool (where it is not
-    # mounted) cannot tell such a run, so it leaves live runs to the
-    # processes that do.
+    # spool; the spool's sweep looks after it. Such a run is linked to its
+    # spool before it is committed. With live logs on, a process that does not
+    # see the spool (where it is not mounted) cannot tell such a run, so it
+    # leaves live runs to the processes that do.
     root = config.spool_root()
     if os.path.lexists(os.path.join(root, RUNS, str(run.id))):
         return False

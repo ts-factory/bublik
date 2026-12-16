@@ -13,5 +13,6 @@ own (:mod:`.spool`), and answers; a Celery task then indexes their records
 live import, so results appear as tests finish (:mod:`.imports`,
 :mod:`.feed`). It serves the logs: the newest rows of a test (:mod:`.tail`)
 and its proper log pages, made with TE's tools from the spool
-(:mod:`.pages`).
+(:mod:`.pages`). When the run's final logs are imported, the spool is
+dropped (:mod:`.sweep`).
 """

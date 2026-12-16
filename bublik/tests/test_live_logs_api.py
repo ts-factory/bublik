@@ -47,6 +47,12 @@ class LiveApiTestCase(APITestCase):
         settings = override_settings(LIVE_LOGS_ENABLED=True, LIVE_LOGS_DIR=self.root)
         settings.enable()
         self.addCleanup(settings.disable)
+        # Requests start a sweep in the background, on a database connection
+        # that does not see the test's data; the tests sweep themselves.
+        for module in ('services', 'sweep', 'tail'):
+            no_sweep = mock.patch(f'bublik.core.live_logs.{module}.maybe_sweep')
+            no_sweep.start()
+            self.addCleanup(no_sweep.stop)
         fx.eager_imports(self)
         self.project = Project.objects.create(name='live-project')
         self.admin = User.objects.create_user(

@@ -21,6 +21,9 @@ DEFAULTS = {
     'LIVE_LOGS_MIN_FREE': 2 * GIB,
     'LIVE_LOGS_CHUNK_MAX': 64 * MIB,
     'LIVE_LOGS_INTERVAL': 3,
+    'LIVE_LOGS_CACHE_TTL': 3600,
+    'LIVE_LOGS_STALE_AFTER': 12 * 3600,
+    'LIVE_LOGS_RETENTION': 7 * 24 * 3600,
     'LIVE_LOGS_GENERATION_TIMEOUT': 600,
     # How many log pages of live runs are made at once, and for how many
     # requests the newest rows of tests, over all runs; 0: no limit

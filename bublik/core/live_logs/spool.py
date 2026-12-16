@@ -473,7 +473,7 @@ class Spool:
         """Remove the run's chunks, its directory and its link, and empty parents.
 
         Raises :class:`StoreUnavailableError`, leaving the directory, if
-        the store fails to delete the chunks.
+        the store fails to delete the chunks: the sweep tries again.
         """
         with suppress(SpoolNotFoundError, store.StoreError):
             run_store = self.store()
@@ -513,7 +513,7 @@ class Spool:
     def import_lock(self, timeout: float | None = None):
         """Hold the run's import lock: one import of a run's uploads at a time.
 
-        Whoever writes the state holds it: an import, or an abort.
+        Whoever writes the state holds it: an import, an abort, the sweep.
         Whoever needs both locks takes this one first; an upload in the
         background import mode takes only the upload lock, so it never
         waits for an import. Raises as :meth:`lock` does.
