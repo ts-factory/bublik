@@ -250,7 +250,7 @@ def import_run(  # noqa: C901
                 raise ImportrunsError(message=msg)
 
             # Generate meta_data.json from available data
-            meta_data = MetaData.generate(process_dir, project.name)
+            meta_data = MetaData.generate(process_dir, project)
 
         project = meta_data.project if project is None else project
         logger.info(f'the project name is {project.name}')

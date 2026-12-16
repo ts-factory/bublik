@@ -66,7 +66,7 @@ class MetaData:
             return MetaData(meta_data_file.read(), project)
 
     @staticmethod
-    def generate(process_dir, project_name):
+    def generate(process_dir, project):
         logger = get_task_or_server_logger()
         logger.info(f'generate meta_data.json at {process_dir}')
         try:
@@ -75,7 +75,7 @@ class MetaData:
                 MetaData.FMT_META_DATA_GENERATE.format(
                     path_meta_data_script=path_meta_data_script,
                     process_dir=process_dir,
-                    project=project_name,
+                    project=project.name,
                 ),
             )
             logger.info(f'running command: {cmd}')
@@ -87,7 +87,7 @@ class MetaData:
                 msg,
             ) from e
 
-        return MetaData.load(os.path.join(process_dir, 'meta_data.json'))
+        return MetaData.load(os.path.join(process_dir, 'meta_data.json'), project)
 
     def __check_metadata(self, meta_data):
         logger = get_task_or_server_logger()
