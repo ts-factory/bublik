@@ -6,6 +6,7 @@ from collections import Counter
 from django.core.exceptions import MultipleObjectsReturned, ObjectDoesNotExist
 from django.db.models import Count
 
+from bublik.core import hash_system
 from bublik.core.config.services import ConfigServices
 from bublik.core.exceptions import ImportrunsError
 from bublik.core.importruns.utils import MeasureTime
@@ -33,7 +34,8 @@ from bublik.data.serializers import (
 
 
 def add_test(test_name, result_type, parent_test):
-    test, _ = Test.objects.get_or_create(
+    test, _ = hash_system.get_or_create(
+        Test.objects,
         name=test_name,
         parent=parent_test,
         result_type=ResultType.conv(result_type),
@@ -42,7 +44,8 @@ def add_test(test_name, result_type, parent_test):
 
 
 def add_relation(iteration, parent_iteration, depth):
-    relation, _ = TestIterationRelation.objects.get_or_create(
+    relation, _ = hash_system.get_or_create(
+        TestIterationRelation.objects,
         test_iteration=iteration,
         parent_iteration=parent_iteration,
         depth=depth,
@@ -54,7 +57,9 @@ def add_iteration(test, iteration_params, iteration_hash, parent_iteration, pare
     logger = get_task_or_server_logger()
 
     def process_test():
-        iteration, created = TestIteration.objects.get_or_create(test=test, hash=iteration_hash)
+        iteration, created = hash_system.get_or_create_locked(
+            TestIteration.objects, test=test, hash=iteration_hash
+        )
         if created and iteration_params:
             for n, v in iteration_params.items():
                 arg_serializer = serialize(
@@ -66,7 +71,9 @@ def add_iteration(test, iteration_params, iteration_hash, parent_iteration, pare
         return iteration
 
     def process_session_pkg():
-        iteration, _ = TestIteration.objects.get_or_create(test=test, hash=None)
+        iteration, _ = hash_system.get_or_create_locked(
+            TestIteration.objects, test=test, hash=None
+        )
         return iteration
 
     handlers = {
@@ -189,7 +196,8 @@ def clear_meta_result(m_data, mr_data):
 
 @MeasureTime('adding run log')
 def add_run_log(run, source_suffix, logs_base):
-    reference, _ = Reference.objects.get_or_create(
+    reference, _ = hash_system.get_or_create(
+        Reference.objects,
         uri=logs_base['uri'][-1],
         name=logs_base['name'],
     )

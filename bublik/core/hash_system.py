@@ -11,6 +11,8 @@ from django.db import IntegrityError, connections, router, transaction
 from django_bulk_update.helper import bulk_update
 from rest_framework.serializers import ModelSerializer
 
+from bublik.core.shortcuts import serialize
+
 
 def query_cache_disabled():
     """Reads past django-cachalot, which caches a transaction's own queries."""
@@ -19,6 +21,64 @@ def query_cache_disabled():
     from cachalot.api import cachalot_disabled  # noqa: PLC0415
 
     return cachalot_disabled()
+
+
+def get_or_create(manager, **kwargs):
+    """
+    Django's get_or_create(), which after another import has committed the
+    same object meanwhile reads that one, and past django-cachalot: it would
+    serve the transaction's lookup that found none.
+    """
+    try:
+        return manager.get_or_create(**kwargs)
+    except IntegrityError:
+        with query_cache_disabled():
+            return manager.get(**kwargs), False
+
+
+def lock_object(model, key):
+    """Take the lock on making the object of a key, held until the transaction ends."""
+    with connections[router.db_for_write(model)].cursor() as cursor:
+        cursor.execute(
+            'SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))',
+            [f'{model._meta.db_table} {key}'],
+        )
+
+
+def get_or_create_locked(manager, **kwargs):
+    """
+    get_or_create() for a model with no unique constraint to stop two imports
+    from making the same object: they take turns. The one making it is waited
+    for until its transaction ends. Of objects made twice before, the first
+    is taken.
+    """
+
+    def find():
+        return manager.filter(**kwargs).order_by('id').first()
+
+    obj = find()
+    if obj is not None:
+        return obj, False
+    key = ' '.join(f'{k}={getattr(v, "pk", v)}' for k, v in sorted(kwargs.items()))
+    lock_object(manager.model, key)
+    with query_cache_disabled():
+        obj = find()
+    if obj is not None:
+        return obj, False
+    return manager.create(**kwargs), True
+
+
+def get_or_create_hashed_locked(serializer_class, data):
+    """get_or_create_locked() for a model with a hash that is not unique."""
+    serializer = serialize(serializer_class, data)
+    hash_value = serializer.validated_data_and_hash['hash']
+    obj = serializer.get_or_none(hash=hash_value)
+    if obj is not None:
+        return obj, False
+    lock_object(serializer_class.Meta.model, hash_value)
+    with query_cache_disabled():
+        # Serialized again, as that is when the object is looked up
+        return serialize(serializer_class, data).get_or_create()
 
 
 # Force using SHA256 hex hash by default
@@ -90,10 +150,8 @@ class HashedModelSerializer(ModelSerializer):
             salted_data['salt'] = salted_data.get('salt', 0) + 1
 
     def get_or_none(self, **kwargs):
-        try:
-            return self.Meta.model.objects.get(**kwargs)
-        except Exception:
-            return None
+        # Of objects concurrent imports made twice, the first is taken
+        return self.Meta.model.objects.filter(**kwargs).order_by('id').first()
 
     def create(self):
         return super().create(self.validated_data_and_hash)
