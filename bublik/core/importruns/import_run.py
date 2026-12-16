@@ -139,6 +139,15 @@ def with_import_events(func):
     return wrapper
 
 
+def has_import_id(run, import_id):
+    """Whether the run was imported by the import with this ID."""
+    return run.meta_results.filter(
+        meta__name='import_id',
+        meta__type='import',
+        meta__value=import_id,
+    ).exists()
+
+
 @with_import_events
 def import_run(  # noqa: C901
     job_id: int,
@@ -309,7 +318,12 @@ def import_run(  # noqa: C901
             task_execution__task_id=task_id,
         ).update(run_id=run.id)
 
-        if not created:
+        # A task is attempted again after some failures (see the importruns
+        # task). If it failed after the transaction above, its next attempt
+        # finds the run imported, by the task itself, and is to do the rest.
+        if not created and task_id and has_import_id(run, task_id):
+            logger.info('the run was imported by an earlier attempt, finishing its import')
+        elif not created:
             msg = f'run already exists -- run_id={run.id}'
             raise RunAlreadyExistsError(
                 message=msg,
