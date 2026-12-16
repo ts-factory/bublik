@@ -6,11 +6,13 @@ import os
 import tempfile
 from unittest import mock
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 
 from bublik.core.config.services import ConfigServices
 from bublik.core.run import metadata
+from bublik.core.run.services import RunService
 from bublik.data import models
+from bublik.tests import classification_data as data
 
 
 class GenerateMetaDataTest(SimpleTestCase):
@@ -50,3 +52,35 @@ class GenerateMetaDataTest(SimpleTestCase):
         meta_data = metadata.MetaData.generate(self.process_dir, project)
         assert meta_data.project is project
         assert self.script.call_args.args[0][-2:] == ['--project', 'proj']
+
+
+@data.isolated_caches
+class ForceUpdateMetasTest(TestCase):
+    """The metas of a run are updated from its meta_data.json on a force import."""
+
+    def setUp(self):
+        self.project = models.Project.objects.create(name='proj')
+        self.run_row = data.run(self.project)
+        for name, value in (('RUN_STATUS', 'DONE'), ('OLD_LABEL', 'old')):
+            models.MetaResult.objects.create(
+                result=self.run_row,
+                meta=data.meta('label', value, name),
+            )
+        RunService.create_run_comment(self.run_row.id, 'Left by a user')
+
+        per_conf = {'RUN_STATUS_META': 'RUN_STATUS', 'RUN_KEY_METAS': []}
+        mock.patch.object(
+            ConfigServices,
+            'getattr_from_global',
+            side_effect=lambda _config_name, data_key, _project_id: per_conf.get(data_key),
+        ).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def test_run_comment_is_kept(self):
+        metas = [{'name': 'RUN_STATUS', 'type': 'label', 'value': 'DONE'}]
+        meta_data = metadata.MetaData({'version': 1, 'metas': metas}, self.project)
+        meta_data.handle(self.run_row, force_update=True)
+
+        labels = self.run_row.meta_results.filter(meta__type='label')
+        assert list(labels.values_list('meta__name', flat=True)) == ['RUN_STATUS']
+        assert RunService.get_run_comment(self.run_row.id) == 'Left by a user'
