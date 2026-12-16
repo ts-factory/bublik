@@ -13,6 +13,7 @@ from django.test.utils import override_settings
 
 from bublik.core.live_logs import rawlog, spool, store
 from bublik.core.live_logs.spool import (
+    ChunkTooLargeError,
     LiveLogsError,
     NoRoomError,
     OffsetMismatchError,
@@ -398,3 +399,6 @@ class CapsTest(SpoolTestCase):
         waiter.join()
         self.assertEqual(len(caught), 1)
         self.assertFalse(os.path.exists(self.spool.dir))
+
+    def test_chunk_error_is_413(self):
+        self.assertEqual(ChunkTooLargeError(message='x').status_code, 413)

@@ -13,11 +13,14 @@ GIB = 1024**3
 MIB = 1024**2
 
 DEFAULTS = {
+    'LIVE_LOGS_ENABLED': False,
     # LIVE_LOGS_DIR: <BASE_DIR>/live-logs, see spool_root().
     'LIVE_LOGS_MAX_RUN_SIZE': 4 * GIB,
     # 0: no cap.
     'LIVE_LOGS_MAX_TOTAL_SIZE': 0,
     'LIVE_LOGS_MIN_FREE': 2 * GIB,
+    'LIVE_LOGS_CHUNK_MAX': 64 * MIB,
+    'LIVE_LOGS_INTERVAL': 3,
     # Decompressed chunks a process keeps for reading again, in bytes.
     'LIVE_LOGS_CHUNK_CACHE': 64 * MIB,
 }
@@ -25,6 +28,10 @@ DEFAULTS = {
 
 def setting(name: str):
     return getattr(settings, name, DEFAULTS[name])
+
+
+def enabled() -> bool:
+    return bool(setting('LIVE_LOGS_ENABLED'))
 
 
 def spool_root() -> str:

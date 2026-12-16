@@ -119,6 +119,10 @@ class OffsetMismatchError(LiveLogsError):
         self.offset = offset
 
 
+class ChunkTooLargeError(LiveLogsError):
+    status_code = status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+
+
 class NoRoomError(LiveLogsError):
     """No room in the spool for now: it is full, or the disk is low; try later."""
 
