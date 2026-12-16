@@ -160,10 +160,19 @@ def import_run(  # noqa: C901
 
         logger.info(f'downloading and parsing meta_data at {process_dir=}')
 
-        # Fetch meta_data.json if available
-        meta_data_saved = save_url_to_dir(run_source_url, process_dir, 'meta_data.json')
+        # Fetch meta_data.json if available. If the server fails to give it, it must not
+        # be taken as missing, as the run would be identified by metadata generated instead
+        meta_data_saved = save_url_to_dir(
+            run_source_url,
+            process_dir,
+            'meta_data.json',
+            raise_on_error=True,
+        )
 
-        # Fetch available logs, convert and load JSON log
+        # Fetch available logs, convert and load JSON log. A log that the server fails
+        # to give must not be taken as missing, even if another one is available: the run
+        # would be imported without it, or on a force import its data would be silently
+        # replaced by those of the other log
         log_files = [
             'bublik.json',
             'bublik.xml',
@@ -172,7 +181,11 @@ def import_run(  # noqa: C901
             'raw_log_bundle.tpxz',
         ]
         log_file = next(
-            (f for f in log_files if save_url_to_dir(run_source_url, process_dir, f)),
+            (
+                f
+                for f in log_files
+                if save_url_to_dir(run_source_url, process_dir, f, raise_on_error=True)
+            ),
             None,
         )
         if log_file:
@@ -226,7 +239,12 @@ def import_run(  # noqa: C901
                     project_id=project.id,
                 )
                 for filename in files_to_try:
-                    filename_saved = save_url_to_dir(run_source_url, process_dir, filename)
+                    filename_saved = save_url_to_dir(
+                        run_source_url,
+                        process_dir,
+                        filename,
+                        raise_on_error=True,
+                    )
                     if filename_saved:
                         logger.info(f'Save {filename} for generating metadata')
                         files_saved = True
@@ -288,6 +306,8 @@ def import_run(  # noqa: C901
             )
 
         if meta_data_saved:
+            # A completed run must not be taken as one still going if the server fails
+            # to tell whether the file marking its completion exists
             run_completed = check_run_file(
                 ConfigServices.getattr_from_global(
                     GlobalConfigs.PER_CONF.name,
@@ -296,6 +316,7 @@ def import_run(  # noqa: C901
                 ),
                 run_source_url,
                 logger,
+                raise_on_error=True,
             )
         else:
             # Always count Logs without meta_data.json as completed

@@ -134,7 +134,9 @@ class HTTPDirectoryTraverser:
         ):
             raise RunCompromisedError
 
-        if check_run_file('meta_data.json', url):
+        # A run must not be taken as a directory without runs if the server fails to
+        # tell whether its meta_data.json exists
+        if check_run_file('meta_data.json', url, raise_on_error=True):
             yield url, None
             return
 
