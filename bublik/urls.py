@@ -94,6 +94,7 @@ urlpatterns = [
         name='swagger-ui',
     ),
     path('api/v2/schema/redoc/', SpectacularRedocView.as_view(url_name='schema'), name='redoc'),
+    path('api/v2/logs/live/<path:path>', api_v2.live_log, name='logs-live'),
     path('api/v2/', include((api_v2_router.urls, 'api-v2'), namespace='api-v2')),
     # Redirects
     path('', main_api.redirect_root),

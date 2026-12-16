@@ -378,6 +378,7 @@ def serialize_run_details(run_details: RunDetailsResult):
             run_details.special_categories,
         ),
         'configuration': run_details.configuration,
+        'live_logs': run_details.live_logs,
     }
 
 

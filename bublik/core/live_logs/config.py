@@ -21,6 +21,13 @@ DEFAULTS = {
     'LIVE_LOGS_MIN_FREE': 2 * GIB,
     'LIVE_LOGS_CHUNK_MAX': 64 * MIB,
     'LIVE_LOGS_INTERVAL': 3,
+    'LIVE_LOGS_GENERATION_TIMEOUT': 600,
+    # How many log pages of live runs are made at once, over all runs; 0: no
+    # limit (bublik.core.live_logs.slots).
+    'LIVE_LOGS_PAGE_SLOTS': 2,
+    # Agents' messages reach the log up to about a second after the test
+    # they belong to has ended; a test counts as complete this long after.
+    'LIVE_LOGS_GRACE': 3,
     # background: a Celery task imports uploads after they are answered;
     # inline: an upload imports its bytes before it answers.
     'LIVE_LOGS_IMPORT': 'background',

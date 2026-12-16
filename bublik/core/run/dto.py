@@ -60,6 +60,8 @@ class RunDetailsResult:
     labels: list[str]
     special_categories: list[RunSpecialCategory]
     configuration: str | None
+    # The run's logs are served from the live logs spool.
+    live_logs: bool = False
 
 
 @dataclass

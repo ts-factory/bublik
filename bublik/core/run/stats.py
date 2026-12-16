@@ -686,6 +686,9 @@ def prepare_special_category_value(meta):
 
 
 def generate_all_run_details(run):
+    # bublik.core.live_logs.pages imports bublik.core.log, which imports this module.
+    from bublik.core.live_logs.pages import is_live_run  # noqa: PLC0415
+
     logger.debug('[run_details]: enter')
     run_id = run.id
     project = run.project
@@ -751,6 +754,7 @@ def generate_all_run_details(run):
         labels=list(key_value_list_transforming(labels)),
         special_categories=categories,
         configuration=configurations[0] if configurations else None,
+        live_logs=is_live_run(run),
     )
 
 

@@ -12,8 +12,12 @@ from django.conf import settings
 from django.test import SimpleTestCase
 from django.test.utils import override_settings
 
-from bublik.core.live_logs import imports, pace
+from bublik.core.live_logs import imports, pace, slots
+from bublik.core.log import tools
 from bublik.interfaces.celery import tasks as celery_tasks
+
+# Modules, not their test classes: a class imported here would run here too.
+from bublik.tests import test_live_logs_pages as pages_tests
 
 
 class SpoolRootTestCase(SimpleTestCase):
@@ -25,6 +29,26 @@ class SpoolRootTestCase(SimpleTestCase):
         root.enable()
         self.addCleanup(root.disable)
         self.root = folder.name
+
+
+@override_settings(LIVE_LOGS_PAGE_SLOTS=2)
+class SlotTest(SpoolRootTestCase):
+    def test_no_more_than_there_are_slots(self):
+        two = slots.slot(slots.PAGE, 0), slots.slot(slots.PAGE, 0)
+        with two[0], two[1], self.assertRaises(tools.LogBusyError), slots.slot(slots.PAGE, 0):
+            self.fail('a third page')
+        with slots.slot(slots.PAGE, 0), slots.slot(slots.PAGE, 0):
+            pass
+
+    def test_a_failure_frees_the_slot(self):
+        for _ in range(3):
+            with self.assertRaises(ValueError), slots.slot(slots.PAGE, 0):
+                raise ValueError
+
+    @override_settings(LIVE_LOGS_PAGE_SLOTS=0)
+    def test_no_limit(self):
+        with slots.slot(slots.PAGE, 0), slots.slot(slots.PAGE, 0):
+            self.assertFalse(os.path.exists(os.path.join(self.root, slots.SLOTS)))
 
 
 @override_settings(LIVE_LOGS_IMPORT_DELAY=5, LIVE_LOGS_IMPORT_DELAY_MAX=10)
@@ -76,3 +100,18 @@ class PaceTest(SpoolRootTestCase):
             self.assertEqual(started.call_count, calls)
             if calls:
                 self.assertAlmostEqual(started.call_args.args[0], 4, delta=1)
+
+
+class BusyPageTest(pages_tests.LivePagesTestCase):
+    @override_settings(LIVE_LOGS_PAGE_SLOTS=1)
+    def test_a_page_with_no_slot_free_is_asked_for_again(self):
+        self.upload_to('first_row2')
+        page = f'{pages_tests.LIVE_ROUTE}json/node_id2.json'
+        with slots.slot(slots.PAGE):
+            response = self.client.get(page)
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response['Retry-After'], str(tools.RETRY_AFTER))
+        self.assertEqual(self.client.get(page).status_code, 200)
+        # A page already made needs no slot.
+        with slots.slot(slots.PAGE):
+            self.assertEqual(self.client.get(page).status_code, 200)

@@ -1,12 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2016-2023 OKTET Labs Ltd. All rights reserved.
 
+from django.http import FileResponse, Http404, HttpResponse
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_http_methods
 from rest_framework.decorators import action
 from rest_framework.mixins import RetrieveModelMixin
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
 
+from bublik.core.live_logs import pages as live_pages
+from bublik.core.live_logs.spool import LiveLogsError, SpoolBusyError
 from bublik.core.log.services import LogService
+from bublik.core.log.tools import RETRY_AFTER, LogBusyError, LogGenerationError
+from bublik.core.shortcuts import get_origin
 from bublik.data.models import TestIterationResult
 from bublik.data.serializers import TestIterationResultSerializer
 from bublik.interfaces.api_v2.log.schemas import log_viewset_schema
@@ -19,6 +26,7 @@ from bublik.interfaces.api_v2.log.serializers import (
 
 __all__ = [
     'LogViewSet',
+    'live_log',
 ]
 
 
@@ -44,7 +52,7 @@ class LogViewSet(RetrieveModelMixin, GenericViewSet):
     def html(self, request, pk=None):
         # Let LogService handle validation and raise appropriate exceptions
         # The custom exception handler will format the response
-        url = LogService.get_html_log_url(int(pk))
+        url = LogService.get_html_log_url(int(pk), get_origin(request))
         serializer = LogHtmlResponseSerializer(instance={'url': url})
         return Response(serializer.data)
 
@@ -56,3 +64,49 @@ class LogViewSet(RetrieveModelMixin, GenericViewSet):
         # The custom exception handler will format the response
         content = LogService.fetch_log_content(forward_url)
         return Response(data=content)
+
+
+def _retry_later(response, error):
+    """Ask to come again soon, if the error is one that passes."""
+    if isinstance(error, (LogBusyError, SpoolBusyError)):
+        response['Retry-After'] = str(RETRY_AFTER)
+    return response
+
+
+@never_cache
+@require_http_methods(['GET', 'HEAD'])
+def live_log(request, path):
+    """
+    Serve a log page of a run whose raw log is still being uploaded, made
+    from Bublik's live logs spool with TE's tools; 404 once the run's final
+    logs are imported. 503 with Retry-After while another request makes a
+    page of the run, or as many pages are being made as may be at once.
+    Route: /api/v2/logs/live/<run path>/json/<page> (or html/<page>).
+    """
+    parts = path.split('/')
+    try:
+        spool = live_pages.spool_for_path('/'.join(parts[:5]))
+        if spool is None:
+            raise Http404
+        item = live_pages.open_page(spool, '/'.join(parts[5:]))
+    except FileNotFoundError:
+        # Handed over to the final logs, or swept, meanwhile.
+        raise Http404 from None
+    except LogGenerationError as error:
+        response = HttpResponse(error.message, status=503, content_type='text/plain')
+        return _retry_later(response, error)
+    except LiveLogsError as error:
+        response = HttpResponse(
+            error.message, status=error.status_code, content_type='text/plain'
+        )
+        return _retry_later(response, error)
+    if item is None:
+        raise Http404
+    return _file_response(item)
+
+
+def _file_response(item):
+    response = FileResponse(item.stream, content_type=item.content_type)
+    if item.length is not None:
+        response['Content-Length'] = str(item.length)
+    return response

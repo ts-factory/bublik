@@ -17,6 +17,7 @@ under ``LIVE_LOGS_DIR``::
     .lock            taken while an upload is processed
     .import.lock     taken while the uploads are imported (bublik.core.live_logs.imports)
     .import-pending  an import of the uploads is queued
+    .index/ json/ html/   log pages and what they are made from (bublik.core.live_logs.pages)
 
 ``LIVE_LOGS_DIR/.runs/<run id>`` links a run in the database to its directory.
 
@@ -577,11 +578,15 @@ class Spool:
         return max(state.updated, appended)
 
     def _index_bytes(self) -> int:
-        """Bytes the run's index takes on the spool's disk."""
+        """Bytes the run's index and its pages' index take on the spool's disk."""
         total = 0
         for name in (INDEX, NODES):
             with suppress(FileNotFoundError):
                 total += _disk_bytes(os.stat(self.path(name)))
+        with suppress(OSError):
+            for entry in os.scandir(os.path.join(self.dir, '.index')):
+                with suppress(OSError):
+                    total += _disk_bytes(entry.stat())
         return total
 
     def disk_size(self) -> int:
