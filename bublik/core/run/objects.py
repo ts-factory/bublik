@@ -54,6 +54,17 @@ def add_relation(iteration, parent_iteration, depth):
     return relation
 
 
+def has_relations(iteration, parent_iteration, parent_depth):
+    """Whether an iteration is already related to all its parents."""
+    relations = dict(
+        TestIterationRelation.objects.filter(
+            test_iteration=iteration,
+            depth__range=(1, parent_depth),
+        ).values_list('depth', 'parent_iteration'),
+    )
+    return len(relations) == parent_depth and relations[1] == parent_iteration.id
+
+
 def add_iteration(test, iteration_params, iteration_hash, parent_iteration, parent_depth):
     logger = get_task_or_server_logger()
 
@@ -69,13 +80,10 @@ def add_iteration(test, iteration_params, iteration_hash, parent_iteration, pare
                 )
                 arg, _ = arg_serializer.get_or_create()
                 iteration.test_arguments.add(arg)
-        return iteration
+        return iteration, created
 
     def process_session_pkg():
-        iteration, _ = hash_system.get_or_create_locked(
-            TestIteration.objects, test=test, hash=None
-        )
-        return iteration
+        return hash_system.get_or_create_locked(TestIteration.objects, test=test, hash=None)
 
     handlers = {
         ResultType.TEST: process_test,
@@ -87,7 +95,13 @@ def add_iteration(test, iteration_params, iteration_hash, parent_iteration, pare
     if not handler:
         logger.error(f'unknown entity type: {test.result_type}, ignoring it')
 
-    iteration = handler()
+    iteration, created = handler()
+    if (
+        not created
+        and parent_depth
+        and has_relations(iteration, parent_iteration, parent_depth)
+    ):
+        return iteration
 
     if parent_depth == 0:
         add_relation(iteration, parent_iteration, parent_depth)
