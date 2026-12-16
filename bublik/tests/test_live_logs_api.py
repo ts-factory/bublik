@@ -88,6 +88,7 @@ class LiveApiTestCase(APITestCase):
 
 
 class LiveUploadApiTest(LiveApiTestCase):
+    @override_settings(LIVE_LOGS_STORAGE='local')
     def test_capabilities(self):
         response = self.client.get(LIVE_URL)
         self.assertEqual(response.status_code, status.HTTP_200_OK)
@@ -98,8 +99,20 @@ class LiveUploadApiTest(LiveApiTestCase):
                 'chunk_max': 64 * 1024**2,
                 'interval': 3,
                 'encodings': ['gzip'],
+                'storage': 'local',
+                'uploads': ['bublik'],
             },
         )
+
+    def test_capabilities_say_whether_chunks_may_go_straight_to_s3(self):
+        with override_settings(LIVE_LOGS_STORAGE='s3', LIVE_LOGS_S3_UPLOAD_ENDPOINT=''):
+            data = self.client.get(LIVE_URL).data
+        self.assertEqual((data['storage'], data['uploads']), ('s3', ['bublik']))
+        with override_settings(
+            LIVE_LOGS_STORAGE='s3', LIVE_LOGS_S3_UPLOAD_ENDPOINT='http://s3.example'
+        ):
+            data = self.client.get(LIVE_URL).data
+        self.assertEqual((data['storage'], data['uploads']), ('s3', ['bublik', 's3']))
 
     def test_start_answers_the_key_and_offset(self):
         response = self.start()

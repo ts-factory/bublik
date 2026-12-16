@@ -34,9 +34,15 @@ def bucket() -> str:
     return setting('S3_BUCKET')
 
 
-@lru_cache(maxsize=1)
-def s3_client():
-    """The per-process boto3 S3 client (thread-safe once constructed)."""
+@lru_cache(maxsize=4)
+def s3_client(attempts=None, **options):
+    """
+    The per-process boto3 S3 client (thread-safe once constructed), with the
+    given options of botocore's Config, e.g. its timeouts, trying a request as
+    many times as given (botocore's default is 5).
+    """
+    if attempts is not None:
+        options['retries'] = {'total_max_attempts': attempts}
     return boto3.client(
         's3',
         endpoint_url=setting('S3_ENDPOINT_URL'),
@@ -45,7 +51,7 @@ def s3_client():
         region_name=setting('S3_REGION'),
         # Path-style addressing: virtual-host style does not work against a
         # plain host:port S3-compatible endpoint.
-        config=Config(signature_version='s3v4', s3={'addressing_style': 'path'}),
+        config=Config(signature_version='s3v4', s3={'addressing_style': 'path'}, **options),
     )
 
 

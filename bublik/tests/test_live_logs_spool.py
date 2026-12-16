@@ -367,7 +367,7 @@ class CapsTest(SpoolTestCase):
             with self.assertRaises(NoRoomError):
                 self.spool.append(50, b'x')
 
-    @override_settings(LIVE_LOGS_MIN_FREE=1000)
+    @override_settings(LIVE_LOGS_MIN_FREE=1000, LIVE_LOGS_STORAGE='local')
     def test_free_disk_floor(self):
         # A chunk kept on the spool's disk takes its stored size there.
         local = Spool('suite/2026/12/08/cfg-13:00:00')

@@ -21,14 +21,16 @@ under ``LIVE_LOGS_DIR``::
 
 ``LIVE_LOGS_DIR/.runs/<run id>`` links a run in the database to its directory.
 
-The log itself is kept as chunks, one per upload, gzip-compressed, in a
-store (:mod:`.store`). The chunk table says which chunks there are and which
+The log itself is kept as chunks, one per upload, gzip-compressed, in the
+store ``LIVE_LOGS_STORAGE`` named when the run started: here, or in S3
+(:mod:`.store`). The chunk table says which chunks there are and which
 bytes of the log each holds; the log is the bytes of its chunks, end to
 end, exactly as on the engine host.
 
 An upload appends bytes at the offset the uploader names; any other offset
-is refused with the right one, so an uploader that lost track resyncs. Their
-import (:mod:`.imports`) then indexes the
+is refused with the right one, so an uploader that lost track resyncs. A
+publisher may also put a chunk in S3 itself and then commit it here
+(:meth:`Spool.commit`). Their import (:mod:`.imports`) then indexes the
 complete records among the new bytes: each gets an entry with its offset,
 length, time, level, log ID, and the node it is filed under. A record with
 no log ID is filed, as TE files it, under the innermost node open at its
@@ -151,6 +153,12 @@ class StoreUnavailableError(SpoolBusyError):
 
 class DatabaseBusyError(SpoolBusyError):
     """The database aborted an import of uploads, for now: import them again."""
+
+
+class NoDirectUploadError(LiveLogsError):
+    """The run's chunks cannot be put in its store but through Bublik."""
+
+    status_code = status.HTTP_422_UNPROCESSABLE_ENTITY
 
 
 class BadChunkError(LiveLogsError):
@@ -449,7 +457,7 @@ class Spool:
         for name in (CHUNKS, INDEX, NODES, LOCK, IMPORT_LOCK):
             open(self.path(name), 'ab').close()
         if not os.path.exists(self.path(LOCATION)):
-            location = store.Location.new()
+            location = store.Location.new(self.subpath)
             with open(self.path(LOCATION), 'w') as location_file:
                 location_file.write(location.dumps())
         now = time.time()
@@ -601,6 +609,19 @@ class Spool:
         """Bytes the run takes in all: its chunks as stored, wherever kept, and its index."""
         return sum(chunk.stored for chunk in self.chunks()) + self._index_bytes()
 
+    def _check_append(self, offset: int, size: int, stored: int) -> int:
+        """Check that ``size`` log bytes can go at ``offset``; return the log's size."""
+        current = self.raw_size()
+        if offset != current:
+            raise OffsetMismatchError(current)
+        if size:
+            check_room(self, current + size, stored)
+        return current
+
+    def _add_chunk(self, offset: int, size: int, stored: int) -> None:
+        with open(self.path(CHUNKS), 'ab') as table:
+            table.write(CHUNK_ENTRY.pack(offset, size, stored))
+
     def append(self, offset: int, data: bytes, stored: bytes | None = None) -> int:
         """Append ``data`` at ``offset``, which must be the log's size; return the new size.
 
@@ -612,12 +633,9 @@ class Spool:
         """
         if stored is None and data:
             stored = store.compress(data)
-        size = self.raw_size()
-        if offset != size:
-            raise OffsetMismatchError(size)
+        size = self._check_append(offset, len(data), len(stored or b''))
         if not data:
             return size
-        check_room(self, size + len(data), len(stored))
         if size == 0:
             try:
                 rawlog.check_header(data)
@@ -628,9 +646,56 @@ class Spool:
         except Exception as error:
             msg = f'cannot keep the upload: {error}'
             raise StoreUnavailableError(message=msg) from error
-        with open(self.path(CHUNKS), 'ab') as table:
-            table.write(CHUNK_ENTRY.pack(offset, len(data), len(stored)))
+        self._add_chunk(offset, len(data), len(stored))
         return size + len(data)
+
+    def upload_url(self, offset: int, size: int) -> store.UploadUrl:
+        """Where to put the chunk of ``size`` log bytes at ``offset`` in the store oneself.
+
+        Call with the lock held. Raises as :meth:`append` does, and
+        :class:`LiveLogsError` if the store takes no uploads but through Bublik.
+        """
+        self._check_append(offset, size, 0)
+        try:
+            url = self.store().upload_url(self, offset)
+        except store.StoreError as error:
+            raise LiveLogsError(message=str(error)) from None
+        except Exception as error:
+            msg = f'cannot sign the upload: {error}'
+            raise StoreUnavailableError(message=msg) from error
+        if url is None:
+            msg = 'this run takes its log only through Bublik: PUT it to the run'
+            raise NoDirectUploadError(message=msg)
+        return url
+
+    def commit(self, offset: int, size: int, stored: int) -> int:
+        """Add the chunk a publisher put in the store itself; return the new size.
+
+        The chunk holds ``size`` log bytes at ``offset``, compressed to
+        ``stored`` bytes. Call with the lock held. Raises as :meth:`append`
+        does, and :class:`LiveLogsError` if the store has no such chunk.
+        """
+        if size <= 0 or stored <= 0:
+            msg = 'a chunk has its size and stored size, both above 0'
+            raise LiveLogsError(message=msg)
+        current = self._check_append(offset, size, stored)
+        try:
+            found = self.store().stored_size(self, offset)
+        except Exception as error:
+            msg = f'cannot look the chunk up: {error}'
+            raise StoreUnavailableError(message=msg) from error
+        if found != stored:
+            what = 'no chunk' if found is None else f'a chunk of {found} bytes'
+            msg = f'the store has {what} at offset {offset}, not one of {stored} bytes'
+            raise LiveLogsError(message=msg)
+        if current == 0:
+            entry = ChunkEntry(offset, size, stored)
+            try:
+                rawlog.check_header(self._chunk_data(entry))
+            except rawlog.RawLogError as error:
+                raise LiveLogsError(message=str(error)) from None
+        self._add_chunk(offset, size, stored)
+        return current + size
 
     def _chunk_data(self, entry: ChunkEntry) -> bytes:
         """The log bytes of a chunk.

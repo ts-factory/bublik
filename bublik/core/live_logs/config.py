@@ -46,6 +46,18 @@ DEFAULTS = {
     # What that delay grows to while the workers do not keep up
     # (bublik.core.live_logs.pace); no more than it: it never grows.
     'LIVE_LOGS_IMPORT_DELAY_MAX': 30,
+    # Where the bytes of the logs are kept (bublik.core.live_logs.store):
+    # local, in the run's directory under LIVE_LOGS_DIR, or s3, in the
+    # bucket below of the S3 storage at S3_ENDPOINT_URL.
+    'LIVE_LOGS_STORAGE': 'local',
+    'LIVE_LOGS_S3_BUCKET': 'bublik-live-logs',
+    # Keys are <prefix>/<run path>/<store ID>/<offset>.gz; '': no prefix.
+    'LIVE_LOGS_S3_PREFIX': '',
+    # The S3 URL engine hosts can reach, to upload chunks straight to the
+    # bucket with URLs Bublik signs for them; '': they upload through Bublik.
+    'LIVE_LOGS_S3_UPLOAD_ENDPOINT': '',
+    # How long such a URL is good for, in seconds.
+    'LIVE_LOGS_S3_UPLOAD_EXPIRY': 300,
     # Decompressed chunks a process keeps for reading again, in bytes.
     'LIVE_LOGS_CHUNK_CACHE': 64 * MIB,
 }

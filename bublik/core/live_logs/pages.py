@@ -22,7 +22,7 @@ cost of a page down to the size of its node, not of the log:
   log's fragments;
 - the tools are given a raw log of just the records those lines name, read
   from the chunks, with the lines' offsets moved to it: the log itself may
-  be somewhere else (:func:`_page_log`).
+  be in S3 (:func:`_page_log`).
 
 The page of a test or package that has ended (and whose late agent
 messages have had ``LIVE_LOGS_GRACE`` seconds to arrive, by the times of the

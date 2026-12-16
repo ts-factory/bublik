@@ -178,6 +178,43 @@ class ImportrunsViewSet(ViewSet):
         )
 
     @method_decorator(never_cache)
+    @action(detail=False, methods=['post'], url_path=f'live/{LIVE_KEY}/upload-url')
+    @auth_required(as_admin=True)
+    def live_upload_url(self, request, key=None):
+        """
+        Where to put the next chunk of a live run's raw log in S3 oneself:
+        ``?offset=N&size=M`` (M bytes of log from N, the log's size). Answers
+        a ``url`` to PUT the chunk to, gzip-compressed, within ``expires_in``
+        seconds, then commit it; 422 if the run takes its log only through
+        Bublik (it is kept on Bublik's disk, or Bublik signs no upload URLs:
+        its capabilities' ``uploads`` say so for new runs), and the answers
+        of an append for an offset or a size it would refuse.
+        """
+        numbers = _numbers(request, 'offset', 'size')
+        if isinstance(numbers, Response):
+            return numbers
+        offset, size = numbers
+        return _live_response(lambda: asdict(LiveLogsService.upload_url(key, offset, size)))
+
+    @method_decorator(never_cache)
+    @action(detail=False, methods=['post'], url_path=f'live/{LIVE_KEY}/commit')
+    @auth_required(as_admin=True)
+    def live_commit(self, request, key=None):
+        """
+        Append the chunk put at an upload URL to a live run's raw log:
+        ``?offset=N&size=M&stored=S`` (M bytes of log from N, S bytes as
+        put). Answers as an append does; 400 if the chunk put is not there
+        or is not S bytes.
+        """
+        numbers = _numbers(request, 'offset', 'size', 'stored')
+        if isinstance(numbers, Response):
+            return numbers
+        offset, size, stored = numbers
+        return _live_response(
+            lambda: asdict(LiveLogsService.commit(key, offset, size, stored)),
+        )
+
+    @method_decorator(never_cache)
     @action(detail=False, methods=['post'], url_path=f'live/{LIVE_KEY}/abort')
     @auth_required(as_admin=True)
     def live_abort(self, request, key=None):
@@ -305,6 +342,17 @@ class ImportrunsViewSet(ViewSet):
             if ctx is not None:
                 ctx.fatal_error()
             return Response(status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+def _numbers(request, *names):
+    """The query parameters ``names``, numbers; a 400 answer if one is not."""
+    values = []
+    for name in names:
+        try:
+            values.append(int(request.query_params.get(name, '')))
+        except ValueError:
+            return Response({'message': f'{name} must be a number'}, status=400)
+    return values
 
 
 def _live_capabilities(capabilities):

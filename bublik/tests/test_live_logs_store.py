@@ -1,39 +1,82 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2026 OKTET Labs Ltd. All rights reserved.
-"""The chunk stores: the contract of one, and the local one."""
+"""The chunk stores: the same tests for the local one and for S3.
+
+The S3 tests need an S3 storage at ``S3_ENDPOINT_URL`` (the bundled
+SeaweedFS, for one: ``weed server -s3``); without one they are skipped,
+saying so. The whole live logs suite runs against S3 with
+``LIVE_LOGS_STORAGE=s3`` in the environment of the settings.
+"""
 
 from contextlib import suppress
+from functools import lru_cache
 import gzip
 import os
 import shutil
 import tempfile
 from unittest import mock
+import urllib.request
 
+from django.conf import settings
 from django.test import SimpleTestCase
 from django.test.utils import override_settings
+from rest_framework import status
 
 from bublik.core.live_logs import store
 from bublik.core.live_logs.spool import (
     BadChunkError,
     LiveLogsError,
+    NoDirectUploadError,
     OffsetMismatchError,
     Spool,
     StoreUnavailableError,
 )
 from bublik.tests import live_logs_fixtures as fx
+from bublik.tests.test_live_logs_api import LIVE_URL, LiveApiTestCase
 
 
 SUBPATH = 'suite/2026/12/08/cfg-12:00:00'
+OTHER_SUBPATH = 'suite/2026/12/08/cfg-13:00:00'
+
+
+@lru_cache(maxsize=1)
+def s3_reachable() -> bool:
+    """Whether the S3 storage of the settings answers."""
+    import boto3  # noqa: PLC0415
+    from botocore.client import Config  # noqa: PLC0415
+
+    client = boto3.client(
+        's3',
+        endpoint_url=settings.S3_ENDPOINT_URL,
+        aws_access_key_id=settings.S3_ACCESS_KEY,
+        aws_secret_access_key=settings.S3_SECRET_KEY,
+        region_name=settings.S3_REGION,
+        config=Config(connect_timeout=1, read_timeout=2, retries={'max_attempts': 0}),
+    )
+    try:
+        client.list_buckets()
+    except Exception:
+        return False
+    return True
+
+
+def put_to(url: str, data: bytes) -> int:
+    """PUT ``data`` to a signed URL, as publishers do with curl; the status."""
+    request = urllib.request.Request(url, data=data, method='PUT')
+    with urllib.request.urlopen(request, timeout=10) as answer:
+        return answer.status
 
 
 class StoreTests:
     """The contract of a store, through a spool; mixed into a test case per store."""
 
+    storage = ''
+
     def setUp(self):
         super().setUp()
         self.root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.root, True)
-        patcher = override_settings(LIVE_LOGS_DIR=self.root)
+        patcher = override_settings(LIVE_LOGS_DIR=self.root, LIVE_LOGS_STORAGE=self.storage)
         patcher.enable()
         self.addCleanup(patcher.disable)
         store.chunk_cache.clear()
@@ -139,6 +182,20 @@ class StoreTests:
         self.assertIsNone(self.spool.read_state().scan_error)
         self.assertEqual(self.spool.read_raw(0, 10), self.log[:10])
 
+    def test_a_run_keeps_its_store_when_the_setting_changes(self):
+        half = len(self.log) // 2
+        self.append(0, half)
+        other = 'local' if self.storage == 's3' else 's3'
+        with override_settings(LIVE_LOGS_STORAGE=other):
+            self.spool = Spool(SUBPATH)
+            self.assertEqual(self.spool.store().name, self.storage)
+            self.append(half, len(self.log))
+            self.assertEqual(self.spool.read_raw(0, len(self.log) + 1), self.log)
+        for chunk in self.spool.chunks():
+            self.assertEqual(
+                self.spool.store().stored_size(self.spool, chunk.offset), chunk.stored
+            )
+
     def test_a_run_whose_location_is_spoiled_can_still_be_deleted(self):
         with open(self.spool.path('store'), 'w') as location:
             location.write('{"storage": "tape"}')
@@ -150,6 +207,8 @@ class StoreTests:
 
 
 class LocalStoreTest(StoreTests, SimpleTestCase):
+    storage = 'local'
+
     def test_chunks_are_files_of_the_run(self):
         self.append(0, 100)
         self.append(100, len(self.log))
@@ -159,3 +218,190 @@ class LocalStoreTest(StoreTests, SimpleTestCase):
         )
         stored = sum(chunk.stored for chunk in self.spool.chunks())
         self.assertGreaterEqual(self.spool.disk_size(), stored)
+
+    def test_no_uploads_but_through_bublik(self):
+        with self.assertRaises(NoDirectUploadError) as caught, self.spool.lock():
+            self.spool.upload_url(0, 100)
+        self.assertIn('only through Bublik', caught.exception.message)
+        self.assertEqual(caught.exception.status_code, 422)
+
+
+class S3StoreTestCase(SimpleTestCase):
+    def setUp(self):
+        if not s3_reachable():
+            self.skipTest(f'no S3 storage at {settings.S3_ENDPOINT_URL}')
+        super().setUp()
+
+
+@override_settings(LIVE_LOGS_S3_UPLOAD_ENDPOINT='')
+class S3StoreTest(StoreTests, S3StoreTestCase):
+    storage = 's3'
+
+    def test_nothing_of_the_log_is_on_the_spool_disk(self):
+        self.append(0, len(self.log))
+        self.assertFalse(os.path.exists(os.path.join(self.spool.dir, 'log')))
+        self.assertEqual(self.spool.store().disk_bytes(self.spool), 0)
+        key = self.spool.store().key(self.spool, 0)
+        self.assertEqual(key, f'{SUBPATH}/{self.spool.store_id()}/0000000000000000.gz')
+
+    def other_run(self):
+        spool = Spool(OTHER_SUBPATH)
+        spool.create({'version': 1, 'metas': []})
+        self.addCleanup(self.delete_quietly, spool)
+        return spool
+
+    def test_the_prefix_goes_first(self):
+        with override_settings(LIVE_LOGS_S3_PREFIX='live'):
+            spool = self.other_run()
+        self.assertTrue(spool.store().key(spool, 0).startswith(f'live/{OTHER_SUBPATH}/'))
+
+    def test_a_run_keeps_its_bucket_and_prefix(self):
+        with override_settings(
+            LIVE_LOGS_S3_BUCKET='bublik-live-logs-other', LIVE_LOGS_S3_PREFIX='x'
+        ):
+            spool = self.other_run()
+        with spool.lock():
+            spool.append(0, self.log)
+        location = Spool(OTHER_SUBPATH).location()
+        self.assertEqual(location.bucket, 'bublik-live-logs-other')
+        self.assertTrue(location.prefix.startswith(f'x/{OTHER_SUBPATH}/'))
+        self.assertEqual(Spool(OTHER_SUBPATH).read_raw(0, len(self.log) + 1), self.log)
+
+    @override_settings(LIVE_LOGS_MIN_FREE=1000)
+    def test_a_chunk_in_s3_takes_no_room_on_the_disk(self):
+        usage = mock.Mock(free=1000)
+        with mock.patch('bublik.core.live_logs.spool.shutil.disk_usage', return_value=usage):
+            self.append(0, len(self.log))
+
+
+class S3DirectUploadTest(S3StoreTestCase):
+    """A publisher puts chunks in S3 itself and commits them."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, True)
+        patcher = override_settings(
+            LIVE_LOGS_DIR=self.root,
+            LIVE_LOGS_STORAGE='s3',
+            LIVE_LOGS_S3_UPLOAD_ENDPOINT=settings.S3_ENDPOINT_URL,
+        )
+        patcher.enable()
+        self.addCleanup(patcher.disable)
+        self.log, self.steps = fx.run_log()
+        self.spool = Spool(SUBPATH)
+        self.spool.create({'version': 1, 'metas': []})
+        self.addCleanup(StoreTests.delete_quietly, self.spool)
+
+    def put_chunk(self, start, end):
+        """Put a chunk at its upload URL; return its stored size."""
+        with self.spool.lock():
+            url = self.spool.upload_url(start, end - start)
+        stored = gzip.compress(self.log[start:end])
+        self.assertEqual(put_to(url.url, stored), 200)
+        return len(stored)
+
+    def test_put_then_commit(self):
+        half = len(self.log) // 2
+        stored = self.put_chunk(0, half)
+        with self.spool.lock():
+            self.assertEqual(self.spool.commit(0, half, stored), half)
+        stored = self.put_chunk(half, len(self.log))
+        with self.spool.lock():
+            self.spool.commit(half, len(self.log) - half, stored)
+        self.assertEqual(self.spool.read_raw(0, len(self.log) + 1), self.log)
+
+    def test_a_url_is_for_the_next_chunk_only(self):
+        with self.assertRaises(OffsetMismatchError), self.spool.lock():
+            self.spool.upload_url(10, 100)
+
+    def test_a_chunk_not_put_is_not_committed(self):
+        with self.assertRaises(LiveLogsError) as caught, self.spool.lock():
+            self.spool.commit(0, 100, 50)
+        self.assertIn('no chunk', caught.exception.message)
+        self.assertEqual(self.spool.raw_size(), 0)
+
+    def test_a_chunk_of_another_size_is_not_committed(self):
+        stored = self.put_chunk(0, 100)
+        with self.assertRaises(LiveLogsError) as caught, self.spool.lock():
+            self.spool.commit(0, 100, stored + 1)
+        self.assertIn(f'a chunk of {stored} bytes', caught.exception.message)
+
+    def test_the_first_chunk_must_be_a_raw_log(self):
+        with self.spool.lock():
+            url = self.spool.upload_url(0, 5)
+        stored = gzip.compress(b'\x07junk')
+        put_to(url.url, stored)
+        with self.assertRaises(LiveLogsError), self.spool.lock():
+            self.spool.commit(0, 5, len(stored))
+
+
+class S3DirectUploadApiTest(LiveApiTestCase):
+    """The upload-url and commit calls, as publishers straight to S3 make them."""
+
+    def setUp(self):
+        if not s3_reachable():
+            self.skipTest(f'no S3 storage at {settings.S3_ENDPOINT_URL}')
+        super().setUp()
+        patcher = override_settings(
+            LIVE_LOGS_STORAGE='s3',
+            LIVE_LOGS_S3_UPLOAD_ENDPOINT=settings.S3_ENDPOINT_URL,
+        )
+        patcher.enable()
+        self.addCleanup(patcher.disable)
+
+    def test_a_run_uploaded_straight_to_s3(self):
+        key = self.start().data['key']
+        offset = 0
+        for end in (self.steps['versions'], self.steps['first_end'], len(self.log)):
+            answer = self.client.post(
+                f'{LIVE_URL}{key}/upload-url/?offset={offset}&size={end - offset}'
+            )
+            self.assertEqual(answer.status_code, status.HTTP_200_OK, answer.data)
+            stored = gzip.compress(self.log[offset:end])
+            self.assertEqual(put_to(answer.data['url'], stored), 200)
+            query = f'offset={offset}&size={end - offset}&stored={len(stored)}'
+            answer = self.client.post(f'{LIVE_URL}{key}/commit/?{query}')
+            self.assertEqual(answer.status_code, status.HTTP_200_OK, answer.data)
+            self.assertEqual(answer.data['offset'], end)
+            offset = end
+        spool = Spool.from_key(key)
+        self.assertEqual(spool.read_raw(0, len(self.log) + 1), self.log)
+        state = spool.read_state()
+        self.assertEqual(state.records, len(self.steps))
+        self.assertIsNotNone(state.run_id)
+
+    def test_a_wrong_offset_is_409_with_the_right_one(self):
+        key = self.start().data['key']
+        answer = self.client.post(f'{LIVE_URL}{key}/upload-url/?offset=7&size=10')
+        self.assertEqual(answer.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(answer.data['offset'], 0)
+
+    def test_a_chunk_over_the_cap_is_413(self):
+        key = self.start().data['key']
+        with override_settings(LIVE_LOGS_CHUNK_MAX=10):
+            answer = self.client.post(f'{LIVE_URL}{key}/upload-url/?offset=0&size=11')
+        self.assertEqual(answer.status_code, status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
+
+    def test_numbers_are_numbers(self):
+        key = self.start().data['key']
+        answer = self.client.post(f'{LIVE_URL}{key}/commit/?offset=0&size=x&stored=1')
+        self.assertEqual(answer.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_through_bublik_still_works(self):
+        key = self.start().data['key']
+        self.upload(key, len(self.log))
+        self.assertEqual(Spool.from_key(key).read_raw(0, len(self.log) + 1), self.log)
+
+    @override_settings(LIVE_LOGS_S3_UPLOAD_ENDPOINT='')
+    def test_no_upload_url_without_an_upload_endpoint(self):
+        key = self.start().data['key']
+        answer = self.client.post(f'{LIVE_URL}{key}/upload-url/?offset=0&size=10')
+        self.assertEqual(answer.status_code, status.HTTP_422_UNPROCESSABLE_ENTITY)
+
+    def test_no_upload_url_for_a_run_kept_locally(self):
+        with override_settings(LIVE_LOGS_STORAGE='local'):
+            key = self.start().data['key']
+        answer = self.client.post(f'{LIVE_URL}{key}/upload-url/?offset=0&size=10')
+        self.assertEqual(answer.status_code, status.HTTP_422_UNPROCESSABLE_ENTITY)
+        self.assertIn('only through Bublik', answer.data['message'])

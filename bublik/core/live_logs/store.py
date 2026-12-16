@@ -9,13 +9,24 @@ it starts at; which chunks a run has, and the log bytes each holds, is in
 the run's chunk table in the spool (:class:`.spool.Spool`), the only place
 that says how far the log goes.
 
-The only store so far, ``local`` (:class:`LocalStore`), keeps them as files
-in the run's directory under ``LIVE_LOGS_DIR``, ``log/<offset>.gz``. A store
-only puts, gets and deletes whole chunks: nothing in it is appended to,
-renamed or locked, which any object storage does.
+``LIVE_LOGS_STORAGE`` picks the store of a new run:
+
+- ``local`` (:class:`LocalStore`): files in the run's directory under
+  ``LIVE_LOGS_DIR``, ``log/<offset>.gz``;
+- ``s3`` (:class:`S3Store`): objects in ``LIVE_LOGS_S3_BUCKET`` of the
+  S3 storage at ``S3_ENDPOINT_URL`` (the bundled SeaweedFS, or any other),
+  ``[<LIVE_LOGS_S3_PREFIX>/]<run path>/<store ID>/<offset>.gz``.
+
+A store only puts, gets and deletes whole chunks: nothing in it is
+appended to, renamed or locked, which any object storage does. With S3, a
+publisher may also put a chunk itself, at a URL Bublik signs for it
+(:meth:`Store.upload_url`), when ``LIVE_LOGS_S3_UPLOAD_ENDPOINT`` says where
+engine hosts reach the storage; the bytes then never pass through Bublik.
 
 Where a run's chunks go is settled when its directory is made, and kept in
-it (:class:`Location`): the store, and a random ID, which keeps the chunks
+it (:class:`Location`): the store, a random ID, and for S3 the bucket and
+key prefix. A change of the settings applies to new runs; the runs in
+flight keep their chunks where they started them. The ID keeps the chunks
 of a run whose directory was deleted and made again from mixing with the
 new run's.
 """
@@ -25,6 +36,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from contextlib import suppress
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 import gzip
 import json
 import os
@@ -43,7 +55,16 @@ if TYPE_CHECKING:
 
 LOCAL_DIR = 'log'
 SUFFIX = '.gz'
-STORAGES = ('local',)
+STORAGES = ('local', 's3')
+# Seconds to wait for S3. A request of Bublik holds a web thread and a database
+# connection while it waits: if S3 is gone, few must pile up on it (botocore
+# waits a minute by default). What fails is done again later.
+CONNECT_TIMEOUT = 2
+READ_TIMEOUT = 10
+ATTEMPTS = 2
+POOL = 10
+# The error codes of S3 for an object that is not there.
+MISSING = ('404', 'NoSuchKey', 'NotFound')
 
 
 class StoreError(Exception):
@@ -55,16 +76,38 @@ class StoreError(Exception):
 
 
 @dataclass(frozen=True)
+class UploadUrl:
+    """Where a publisher puts a chunk itself: ``PUT`` the gzip bytes to ``url``."""
+
+    url: str
+    expires_in: int
+
+
+@dataclass(frozen=True)
 class Location:
-    """Where a run's chunks are: the store, and the run's ID in it."""
+    """Where a run's chunks are: the store, the run's ID, and in S3 the bucket and prefix."""
 
     storage: str
     id: str
+    bucket: str = ''
+    # The key prefix of the run's chunks in the bucket, ending with '/'.
+    prefix: str = ''
 
     @classmethod
-    def new(cls) -> Location:
-        """Where the chunks of a run starting now go."""
-        return cls(STORAGES[0], secrets.token_hex(8))
+    def new(cls, subpath: str) -> Location:
+        """Where the chunks of a run starting now go, as the settings say."""
+        storage = storage_name()
+        run_id = secrets.token_hex(8)
+        if storage != 's3':
+            return cls(storage, run_id)
+        prefix = config.setting('LIVE_LOGS_S3_PREFIX').strip('/')
+        parts = [prefix] if prefix else []
+        return cls(
+            storage,
+            run_id,
+            bucket=config.setting('LIVE_LOGS_S3_BUCKET'),
+            prefix='/'.join([*parts, subpath, run_id]) + '/',
+        )
 
     def dumps(self) -> str:
         return json.dumps(asdict(self))
@@ -137,6 +180,10 @@ class Store:
         """Bytes the run's chunks take on the spool's disk."""
         return 0
 
+    def upload_url(self, spool: Spool, offset: int) -> UploadUrl | None:
+        """A URL to put the chunk at ``offset`` at, or ``None``: upload through Bublik."""
+        return None
+
 
 class LocalStore(Store):
     """Chunks as files in the run's directory: ``log/<offset>.gz``."""
@@ -183,13 +230,156 @@ class LocalStore(Store):
         return total
 
 
+class S3Store(Store):
+    """Chunks as objects in ``LIVE_LOGS_S3_BUCKET``."""
+
+    name = 's3'
+
+    def __init__(self):
+        self._buckets_ready: set[str] = set()
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def bucket(spool: Spool) -> str:
+        return spool.location().bucket
+
+    @staticmethod
+    def run_prefix(spool: Spool) -> str:
+        return spool.location().prefix
+
+    def key(self, spool: Spool, offset: int) -> str:
+        return self.run_prefix(spool) + chunk_name(offset)
+
+    @staticmethod
+    def _client():
+        from bublik.core.s3 import s3_client  # noqa: PLC0415
+
+        return s3_client(
+            attempts=ATTEMPTS,
+            connect_timeout=CONNECT_TIMEOUT,
+            read_timeout=READ_TIMEOUT,
+            max_pool_connections=POOL,
+        )
+
+    def _ensure_bucket(self, bucket: str) -> None:
+        from botocore.exceptions import ClientError  # noqa: PLC0415
+
+        if bucket in self._buckets_ready:
+            return
+        with self._lock:
+            if bucket in self._buckets_ready:
+                return
+            client = self._client()
+            try:
+                client.head_bucket(Bucket=bucket)
+            except ClientError as error:
+                if error.response.get('Error', {}).get('Code', '') not in (
+                    '404',
+                    'NoSuchBucket',
+                ):
+                    raise
+                client.create_bucket(Bucket=bucket)
+            self._buckets_ready.add(bucket)
+
+    def put(self, spool: Spool, offset: int, stored: bytes) -> None:
+        self._ensure_bucket(self.bucket(spool))
+        self._client().put_object(
+            Bucket=self.bucket(spool),
+            Key=self.key(spool, offset),
+            Body=stored,
+        )
+
+    def get(self, spool: Spool, offset: int) -> bytes:
+        from botocore.exceptions import ClientError  # noqa: PLC0415
+
+        try:
+            answer = self._client().get_object(
+                Bucket=self.bucket(spool),
+                Key=self.key(spool, offset),
+            )
+        except ClientError as error:
+            # Anything but a missing chunk may pass: it is raised as it is.
+            if error.response.get('Error', {}).get('Code', '') not in MISSING:
+                raise
+            msg = f'no chunk at offset {offset} of {spool.subpath}'
+            raise StoreError(msg) from None
+        return answer['Body'].read()
+
+    def stored_size(self, spool: Spool, offset: int) -> int | None:
+        from botocore.exceptions import ClientError  # noqa: PLC0415
+
+        try:
+            answer = self._client().head_object(
+                Bucket=self.bucket(spool),
+                Key=self.key(spool, offset),
+            )
+        except ClientError as error:
+            if error.response.get('Error', {}).get('Code', '') in MISSING:
+                return None
+            raise
+        return int(answer['ContentLength'])
+
+    def delete(self, spool: Spool) -> None:
+        client = self._client()
+        paginator = client.get_paginator('list_objects_v2')
+        bucket = self.bucket(spool)
+        for page in paginator.paginate(Bucket=bucket, Prefix=self.run_prefix(spool)):
+            objects = [{'Key': item['Key']} for item in page.get('Contents', [])]
+            if objects:
+                client.delete_objects(Bucket=bucket, Delete={'Objects': objects})
+
+    def upload_url(self, spool: Spool, offset: int) -> UploadUrl | None:
+        endpoint = config.setting('LIVE_LOGS_S3_UPLOAD_ENDPOINT')
+        if not endpoint:
+            return None
+        self._ensure_bucket(self.bucket(spool))
+        expires_in = config.int_setting('LIVE_LOGS_S3_UPLOAD_EXPIRY')
+        url = _upload_client(endpoint).generate_presigned_url(
+            'put_object',
+            Params={'Bucket': self.bucket(spool), 'Key': self.key(spool, offset)},
+            ExpiresIn=expires_in,
+            HttpMethod='PUT',
+        )
+        return UploadUrl(url=url, expires_in=expires_in)
+
+
+@lru_cache(maxsize=4)
+def _upload_client(endpoint: str):
+    """A client signing for ``endpoint``: SigV4 signs the host the publisher sends to."""
+    import boto3  # noqa: PLC0415
+    from botocore.client import Config  # noqa: PLC0415
+
+    from bublik.core.ai_chat_storage import setting  # noqa: PLC0415
+
+    return boto3.client(
+        's3',
+        endpoint_url=endpoint,
+        aws_access_key_id=setting('S3_ACCESS_KEY'),
+        aws_secret_access_key=setting('S3_SECRET_KEY'),
+        region_name=setting('S3_REGION'),
+        config=Config(signature_version='s3v4', s3={'addressing_style': 'path'}),
+    )
+
+
 _stores: dict[str, Store] = {}
 
 
-def get_store(name: str) -> Store:
-    """The store ``name`` names; a run's own is :meth:`.spool.Spool.store`."""
+def storage_name() -> str:
+    name = str(config.setting('LIVE_LOGS_STORAGE') or 'local').lower()
+    if name not in STORAGES:
+        msg = f'LIVE_LOGS_STORAGE must be one of {", ".join(STORAGES)}, not {name!r}'
+        raise StoreError(msg)
+    return name
+
+
+def get_store(name: str | None = None) -> Store:
+    """The store ``name`` names; by default the one of new runs, ``LIVE_LOGS_STORAGE``.
+
+    A run's own is :meth:`.spool.Spool.store`.
+    """
+    name = name or storage_name()
     if name not in _stores:
-        _stores[name] = LocalStore()
+        _stores[name] = LocalStore() if name == 'local' else S3Store()
     return _stores[name]
 
 
