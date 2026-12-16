@@ -4,6 +4,7 @@
 import typing
 
 from django.utils.decorators import method_decorator
+from django.utils.functional import cached_property
 from django.views.decorators.cache import never_cache
 from rest_framework import status
 from rest_framework.decorators import action
@@ -15,7 +16,7 @@ from rest_framework.viewsets import GenericViewSet
 from bublik.core.config.services import ConfigServices
 from bublik.core.dashboard import DashboardService
 from bublik.core.report.services import ReportService
-from bublik.core.run.external_links import get_sources, is_http_url, shorten_url
+from bublik.core.run.external_links import get_sources_by_runs, is_http_url, shorten_url
 from bublik.core.utils import get_difference
 from bublik.data.models import ConfigTypes, GlobalConfigs, TestIterationResult
 
@@ -202,6 +203,7 @@ class DashboardViewSet(RetrieveModelMixin, GenericViewSet):
 
         run_ids = [row['context']['run_id'] for row in data.get('rows', [])]
         runs = TestIterationResult.objects.in_bulk(run_ids)
+        self.payload.runs = list(runs.values())
         for row in data.get('rows', []):
             run = runs.get(row['context']['run_id'])
 
@@ -242,6 +244,17 @@ class DashboardPayload:
         self.handlers = {}
         self.description = {}
         self.errors = []
+        self.runs = []
+
+    @cached_property
+    def report_config_ids(self):
+        # Got for all runs at once, and only if a column leads to the report
+        return ReportService.get_most_recent_config_ids_by_runs(self.runs)
+
+    @cached_property
+    def sources(self):
+        # Got for all runs at once, and only if a column leads to the sources
+        return get_sources_by_runs(self.runs)
 
     def __call__(self, columns):
         if not self.__match_settings_to_methods(columns):
@@ -320,13 +333,13 @@ class DashboardPayload:
             item.update(
                 {
                     'payload': {
-                        'url': get_sources(run),
+                        'url': self.sources[run.id],
                     },
                 },
             )
 
     def go_report(self, data, run):
-        cfg_id = ReportService.get_most_recent_config_for_run_report(run)
+        cfg_id = self.report_config_ids[run.id]
         if cfg_id:
             for item in data:
                 item.update(

@@ -36,7 +36,6 @@ class RunCache:
         'stats',
         'stats_sum',
         'stats_reqs',
-        'dashboard-v2',
         'livelog',
         'tree',
     }
@@ -46,7 +45,6 @@ class RunCache:
         'stats',
         'stats_sum',
         'stats_reqs',
-        'dashboard-v2',
         'tree',
     }
 
@@ -116,8 +114,8 @@ class RunCache:
     @classmethod
     def invalidate_classification_affected(cls, run_ids):
         """
-        Drop cached data that depends on classification state (stats, dashboard,
-        tree) for the given runs, so that a subsequent read recomputes it.
+        Drop cached data that depends on classification state (stats, tree)
+        for the given runs, so that a subsequent read recomputes it.
 
         Args:
             run_ids: IDs of runs whose classification-affected cache should be dropped

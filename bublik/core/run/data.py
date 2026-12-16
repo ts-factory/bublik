@@ -13,6 +13,7 @@ from bublik.core.meta.categorization import (
     group_by_runs,
     group_by_runs_and_category,
 )
+from bublik.core.run.dto import RunStatusMetas
 from bublik.core.utils import key_value_list_transforming
 from bublik.data.models import (
     GlobalConfigs,
@@ -74,6 +75,42 @@ def get_comments_by_runs(runs):
         .order_by('id')
         .values_list('result_id', 'meta__value'),
     )
+
+
+def get_status_metas_by_runs(runs):
+    """
+    Prepare what the metas of runs tell about their statuses as following:
+    {run_id: RunStatusMetas, }.
+    """
+
+    status_meta_names = {
+        project_id: ConfigServices.getattr_from_global(
+            GlobalConfigs.PER_CONF.name,
+            'RUN_STATUS_META',
+            project_id,
+        )
+        for project_id in {run.project_id for run in runs}
+    }
+    values = defaultdict(list)
+    for run_id, name, value in (
+        MetaResult.objects.filter(
+            result__in=runs,
+            meta__name__in=[*status_meta_names.values(), 'compromised', 'driver_unload'],
+        )
+        .order_by('id')
+        .values_list('result_id', 'meta__name', 'meta__value')
+    ):
+        values[run_id, name].append(value)
+
+    return {
+        run.id: RunStatusMetas(
+            status=next(iter(values[run.id, status_meta_names[run.project_id]]), None),
+            # A run with several marks is not taken for a compromised one
+            compromised=len(values[run.id, 'compromised']) == 1,
+            driver_unload=next(iter(values[run.id, 'driver_unload']), None),
+        )
+        for run in runs
+    }
 
 
 def get_tags_by_runs(runs, not_categorize=False):

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2016-2023 OKTET Labs Ltd. All rights reserved.
-from collections import OrderedDict
+from collections import Counter, OrderedDict, defaultdict
 from dataclasses import asdict
 import json
 
@@ -11,6 +11,7 @@ from django.db import models
 from django.db.models import (
     BooleanField,
     Case,
+    Count,
     Exists,
     F,
     OuterRef,
@@ -32,12 +33,13 @@ from bublik.core.datetime_formatting import (
 from bublik.core.logging import get_task_or_server_logger
 from bublik.core.meta.categorization import get_metas_by_category
 from bublik.core.meta.match_references import build_revision_references
-from bublik.core.queries import MetaResultsQuery, get_or_none
+from bublik.core.queries import MetaResultsQuery
 from bublik.core.references import REF_PATTERN, resolve_ref
-from bublik.core.run.compromised import get_compromised_details, is_run_compromised
+from bublik.core.run.compromised import get_compromised_details
 from bublik.core.run.data import (
     get_comments_by_runs,
     get_metadata_by_runs,
+    get_status_metas_by_runs,
     get_tags_by_runs,
 )
 from bublik.core.run.dto import (
@@ -46,6 +48,7 @@ from bublik.core.run.dto import (
     RunRevision,
     RunSpecialCategory,
     RunSpecialCategoryValue,
+    RunState,
     RunStatsComment,
     RunStatsResult,
     RunStatsValues,
@@ -433,59 +436,98 @@ def get_test_runs(
     return runs
 
 
-def get_run_stats(run_id):
-    cache = RunCache.by_id(run_id, 'stats_sum')
-    stats = cache.data
-    if not stats:
-        stats = {}
-        run_results = TestIterationResult.objects.filter(
-            test_run=run_id,
-            iteration__hash__isnull=False,
-        )
-        stats['total'] = run_results.count()
-        # Subtract effectively-expected results (stamped by an expected rule on
-        # an open issue) from the unexpected count.
-        stats['unexpected'] = (
-            run_results.filter(meta_results__meta__type='err')
-            .exclude(Exists(suppressed_subquery()))
-            .distinct()
-            .count()
-        )
+def count_by_runs(results):
+    """
+    Count results by runs as following: {run_id: count, }.
+    Runs with no results are left out.
+    """
 
-        plan_meta_result = get_or_none(
-            MetaResult.objects,
-            result__id=run_id,
-            meta__name='expected_items',
-            meta__type='count',
-        )
-        if plan_meta_result is not None:
-            plan_tests_num = int(plan_meta_result.meta.value)
+    return dict(
+        results.values('test_run_id')
+        .annotate(count=Count('id', distinct=True))
+        .values_list('test_run_id', 'count'),
+    )
+
+
+def calculate_stats_by_runs(run_ids):
+    """
+    Calculate run statistics as following: {run_id: stats, }.
+    Unlike get_stats_by_runs(), it doesn't use the cache.
+    """
+
+    results = TestIterationResult.objects.filter(
+        test_run__in=run_ids,
+        iteration__hash__isnull=False,
+    )
+    total_by_runs = count_by_runs(results)
+    # Subtract effectively-expected results (stamped by an expected rule on
+    # an open issue) from the unexpected count.
+    unexpected_by_runs = count_by_runs(
+        results.filter(meta_results__meta__type='err').exclude(Exists(suppressed_subquery())),
+    )
+
+    plans_by_runs = defaultdict(list)
+    for run_id, tests_num in MetaResult.objects.filter(
+        result__in=run_ids,
+        meta__name='expected_items',
+        meta__type='count',
+    ).values_list('result_id', 'meta__value'):
+        plans_by_runs[run_id].append(tests_num)
+
+    prologues_not_passed_by_runs = Counter()
+    for run_id, tests_num in MetaResult.objects.filter(
+        result__test_run__in=list(plans_by_runs),
+        meta__name='expected_items_prologue',
+    ).values_list('result__test_run_id', 'meta__value'):
+        prologues_not_passed_by_runs[run_id] += int(tests_num)
+
+    stats_by_runs = {}
+    for run_id in run_ids:
+        stats = {
+            'total': total_by_runs.get(run_id, 0),
+            'unexpected': unexpected_by_runs.get(run_id, 0),
+        }
+        # An ambiguous plan is not taken into account
+        if len(plans_by_runs[run_id]) == 1:
+            plan_tests_num = int(plans_by_runs[run_id][0])
             stats['total_expected'] = plan_tests_num
-
-            prologues_not_passed_tests_nums = Meta.objects.filter(
-                metaresult__result__test_run=run_id,
-                name='expected_items_prologue',
-            ).values_list('value', flat=True)
-            prologues_not_passed_sum = sum([int(i) for i in prologues_not_passed_tests_nums])
-            actual_tests_num = run_results.count() + prologues_not_passed_sum
+            actual_tests_num = stats['total'] + prologues_not_passed_by_runs[run_id]
             stats['progress'] = actual_tests_num / plan_tests_num
+        stats_by_runs[run_id] = stats
+    return stats_by_runs
 
-        cache.data = stats
-    return stats
+
+def get_stats_by_runs(runs):
+    """
+    Prepare run statistics as following: {run_id: stats, }.
+    Those not cached yet are calculated for all runs at once.
+    """
+
+    caches = {run.id: RunCache.by_obj(run, 'stats_sum') for run in runs}
+    stats_by_runs = {run_id: cache.data for run_id, cache in caches.items() if cache.data}
+
+    not_cached_ids = [run_id for run_id in caches if run_id not in stats_by_runs]
+    if not_cached_ids:
+        for run_id, stats in calculate_stats_by_runs(not_cached_ids).items():
+            caches[run_id].data = stats
+            stats_by_runs[run_id] = stats
+    return stats_by_runs
 
 
-def get_run_stats_summary(run_id):
-    results = get_run_stats(run_id)
+def get_run_stats(run):
+    return get_stats_by_runs([run])[run.id]
 
-    if not results:
+
+def get_run_stats_summary(stats):
+    if not stats:
         return None
 
-    tests_total = results['total']
-    tests_total_nok = results['unexpected']
+    tests_total = stats['total']
+    tests_total_nok = stats['unexpected']
     tests_total_ok = tests_total - tests_total_nok
 
     try:
-        tests_total_plan_percent = round(results['progress'] * 100)
+        tests_total_plan_percent = round(stats['progress'] * 100)
     except KeyError:
         tests_total_plan_percent = None
 
@@ -713,43 +755,52 @@ def generate_result_details(test_result):
 
 
 def get_run_status(run):
-    project_id = run.project.id
-    status_meta_name = ConfigServices.getattr_from_global(
-        GlobalConfigs.PER_CONF.name,
-        'RUN_STATUS_META',
-        project_id,
-    )
-    status_meta = MetaResult.objects.filter(result=run, meta__name=status_meta_name).first()
-    if status_meta:
-        return status_meta.meta.value
-    return None
+    return get_status_metas_by_runs([run])[run.id].status
 
 
-def get_run_status_by_nok(run):
-    stats = get_run_stats(run.id)
-    project_id = run.project.id
-    return RunStatusByUnexpected.identify(stats, project_id)
+def get_states_by_runs(runs):
+    """
+    Prepare run states as following: {run_id: RunState, }.
+    The data they are made of is got for all runs at once.
+    """
+
+    stats_by_runs = get_stats_by_runs(runs)
+    status_metas_by_runs = get_status_metas_by_runs(runs)
+
+    states_by_runs = {}
+    for run in runs:
+        stats = stats_by_runs[run.id]
+        status_metas = status_metas_by_runs[run.id]
+        status_by_nok, unexpected_percent = RunStatusByUnexpected.identify(
+            stats,
+            run.project_id,
+        )
+        conclusion, conclusion_reason = RunConclusion.identify(
+            status_metas.status,
+            status_by_nok,
+            unexpected_percent,
+            status_metas.compromised,
+            status_metas.driver_unload,
+            run.project_id,
+        )
+        states_by_runs[run.id] = RunState(
+            stats=stats,
+            status=status_metas.status,
+            status_by_nok=status_by_nok,
+            compromised=status_metas.compromised,
+            conclusion=conclusion,
+            conclusion_reason=conclusion_reason,
+        )
+    return states_by_runs
 
 
-def get_driver_unload(run):
-    du_meta = MetaResult.objects.filter(result=run, meta__name='driver_unload').first()
-    return du_meta.meta.value if du_meta else None
+def get_run_state(run):
+    return get_states_by_runs([run])[run.id]
 
 
 def get_run_conclusion(run):
-    project_id = run.project.id
-    status = get_run_status(run)
-    compromised = is_run_compromised(run)
-    status_by_nok, unexpected_percent = get_run_status_by_nok(run)
-    driver_unload = get_driver_unload(run)
-    return RunConclusion.identify(
-        status,
-        status_by_nok,
-        unexpected_percent,
-        compromised,
-        driver_unload,
-        project_id,
-    )
+    run_state = get_run_state(run)
+    return run_state.conclusion, run_state.conclusion_reason
 
 
 def prepare_special_category_value(meta):
@@ -767,7 +818,7 @@ def generate_all_run_details(run):
     run_id = run.id
     project = run.project
 
-    conclusion, conclusion_reason = get_run_conclusion(run)
+    run_state = get_run_state(run)
     important_tags, relevant_tags = get_tags_by_runs([run_id])
     category_names = ConfigServices.getattr_from_global(
         GlobalConfigs.PER_CONF.name,
@@ -812,15 +863,15 @@ def generate_all_run_details(run):
         finish=run.finish,
         duration=run.duration,
         main_package=run.main_package.iteration.test.name if run.main_package else None,
-        status=get_run_status(run),
-        status_by_nok=get_run_status_by_nok(run)[0],
+        status=run_state.status,
+        status_by_nok=run_state.status_by_nok,
         compromised=(
             RunCompromisedDetails(**compromised_details)
             if compromised_details is not None
             else None
         ),
-        conclusion=conclusion,
-        conclusion_reason=conclusion_reason,
+        conclusion=run_state.conclusion,
+        conclusion_reason=run_state.conclusion_reason,
         important_tags=important_tags.get(run_id, []),
         relevant_tags=relevant_tags.get(run_id, []),
         branches=list(key_value_list_transforming(branches)),
@@ -835,11 +886,12 @@ def generate_runs_details(runs):
     important_tags, relevant_tags = get_tags_by_runs(runs)
     metadata_by_runs = get_metadata_by_runs(runs)
     comments_by_runs = get_comments_by_runs(runs)
+    states_by_runs = get_states_by_runs(runs)
 
     runs_data = []
     for run in runs:
         run_id = run.id
-        conclusion, conclusion_reason = get_run_conclusion(run)
+        run_state = states_by_runs[run_id]
         runs_data.append(
             RunSummaryResult(
                 id=run_id,
@@ -848,16 +900,16 @@ def generate_runs_details(runs):
                 start=run.start,
                 finish=run.finish,
                 duration=run.duration,
-                status=get_run_status(run),
-                status_by_nok=get_run_status_by_nok(run)[0],
-                compromised=is_run_compromised(run),
-                conclusion=conclusion,
-                conclusion_reason=conclusion_reason,
+                status=run_state.status,
+                status_by_nok=run_state.status_by_nok,
+                compromised=run_state.compromised,
+                conclusion=run_state.conclusion,
+                conclusion_reason=run_state.conclusion_reason,
                 comment=comments_by_runs.get(run_id),
                 metadata=metadata_by_runs.get(run_id, []),
                 important_tags=important_tags.get(run_id, []),
                 relevant_tags=relevant_tags.get(run_id, []),
-                stats=get_run_stats_summary(run_id),
+                stats=get_run_stats_summary(run_state.stats),
             ),
         )
 

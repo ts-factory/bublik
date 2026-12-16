@@ -354,7 +354,7 @@ class ProjectBadgeService:
             return 'no runs', ProjectBadgeService.COLORS['unknown']
 
         try:
-            stats = get_run_stats(run.id)
+            stats = get_run_stats(run)
         except Exception:
             return 'error', ProjectBadgeService.COLORS['failing']
 
