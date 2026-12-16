@@ -21,6 +21,19 @@ DEFAULTS = {
     'LIVE_LOGS_MIN_FREE': 2 * GIB,
     'LIVE_LOGS_CHUNK_MAX': 64 * MIB,
     'LIVE_LOGS_INTERVAL': 3,
+    # background: a Celery task imports uploads after they are answered;
+    # inline: an upload imports its bytes before it answers.
+    'LIVE_LOGS_IMPORT': 'background',
+    # The Celery queue of those tasks; '': Celery's default queue.
+    'LIVE_LOGS_IMPORT_QUEUE': '',
+    # The most bytes of the log one import transaction takes.
+    'LIVE_LOGS_IMPORT_BATCH': 16 * MIB,
+    # Seconds a queued import waits before it starts: the uploads of the run
+    # that come meanwhile go into the same import.
+    'LIVE_LOGS_IMPORT_DELAY': 5,
+    # What that delay grows to while the workers do not keep up
+    # (bublik.core.live_logs.pace); no more than it: it never grows.
+    'LIVE_LOGS_IMPORT_DELAY_MAX': 30,
     # Decompressed chunks a process keeps for reading again, in bytes.
     'LIVE_LOGS_CHUNK_CACHE': 64 * MIB,
 }

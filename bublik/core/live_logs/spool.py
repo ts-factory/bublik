@@ -13,9 +13,12 @@ under ``LIVE_LOGS_DIR``::
     log/             the chunks, if they are kept here (the local store)
     index            one fixed-size entry per complete record (INDEX_ENTRY)
     nodes            one fixed-size entry per TE node ID (NODE_ENTRY)
-    state            JSON: how far the log is scanned, whether the run is over
+    state            JSON: how far the log is scanned, the live import state
     .lock            taken while an upload is processed
-    .import.lock     taken while the uploads are indexed
+    .import.lock     taken while the uploads are imported (bublik.core.live_logs.imports)
+    .import-pending  an import of the uploads is queued
+
+``LIVE_LOGS_DIR/.runs/<run id>`` links a run in the database to its directory.
 
 The log itself is kept as chunks, one per upload, gzip-compressed, in a
 store (:mod:`.store`). The chunk table says which chunks there are and which
@@ -23,12 +26,13 @@ bytes of the log each holds; the log is the bytes of its chunks, end to
 end, exactly as on the engine host.
 
 An upload appends bytes at the offset the uploader names; any other offset
-is refused with the right one, so an uploader that lost track resyncs. A
-scan (:meth:`Spool.scan`) indexes the complete records among the new
-bytes: each gets an entry with its offset, length, time, level, log ID, and
-the node it is filed under. A record with no log ID is filed, as TE files it,
-under the innermost node open at its time, which may be one that has already
-ended: agents' messages reach the log after the test's end message.
+is refused with the right one, so an uploader that lost track resyncs. Their
+import (:mod:`.imports`) then indexes the
+complete records among the new bytes: each gets an entry with its offset,
+length, time, level, log ID, and the node it is filed under. A record with
+no log ID is filed, as TE files it, under the innermost node open at its
+time, which may be one that has already ended: agents' messages reach the
+log after the test's end message.
 """
 
 from __future__ import annotations
@@ -65,6 +69,7 @@ NODES = 'nodes'
 STATE = 'state'
 LOCK = '.lock'
 IMPORT_LOCK = '.import.lock'
+RUNS = '.runs'
 
 # log offset, log bytes, stored (compressed) bytes
 CHUNK_ENTRY = struct.Struct('>QII')
@@ -143,6 +148,10 @@ class StoreUnavailableError(SpoolBusyError):
     """The chunk store failed to take or give a chunk, for now: try later."""
 
 
+class DatabaseBusyError(SpoolBusyError):
+    """The database aborted an import of uploads, for now: import them again."""
+
+
 class BadChunkError(LiveLogsError):
     """A chunk of the log is missing from the store, or is not what the table says."""
 
@@ -192,13 +201,13 @@ class NodeEntry:
 class SpoolState:
     """What a run's ``state`` file holds.
 
-    Only what holds the run's import lock writes it: an upload writes only
-    the raw log (see :meth:`Spool.last_upload`).
+    Only what holds the run's import lock writes it: an upload in the
+    background import mode writes only the raw log (see :meth:`Spool.last_upload`).
     """
 
     subpath: str
     created: float
-    # Last append written with the state, or abort.
+    # Last append written with the state (inline import), or abort.
     updated: float
     # The log is scanned up to here: the end of the last complete record.
     scanned: int = 0
@@ -213,7 +222,17 @@ class SpoolState:
     # The highest node ID started.
     nodes: int = 0
     scan_error: str | None = None
-    # The run is over.
+    # The run in the database and its project, once the feed made it.
+    run_id: int | None = None
+    project_id: int | None = None
+    # pending (no test plan yet), running, failed or done.
+    feed: str = 'pending'
+    feed_error: str | None = None
+    # The live import's state, pickled (bublik.core.live_logs.feed).
+    context: str | None = None
+    # TRC tags seen before the run was made.
+    tags: list | None = None
+    # The run is over: its root node ended, or it was aborted.
     finished: bool = False
     aborted: bool = False
 
@@ -350,6 +369,20 @@ class Spool:
         return spool if spool.exists() else None
 
     @classmethod
+    def for_run(cls, run_id: int) -> Spool | None:
+        """The spool linked to a run in the database, if any."""
+        root = config.spool_root()
+        try:
+            target = os.readlink(os.path.join(root, RUNS, str(int(run_id))))
+        except (OSError, ValueError):
+            return None
+        subpath = os.path.normpath(target).removeprefix('..' + os.sep).replace(os.sep, '/')
+        spool = cls.from_subpath(subpath)
+        if spool is None or spool.read_state().run_id != int(run_id):
+            return None
+        return spool
+
+    @classmethod
     def all(cls) -> Iterator[Spool]:
         """Every run directory in the spool."""
         root = config.spool_root()
@@ -423,8 +456,20 @@ class Spool:
         self.write_state(state)
         return state
 
+    def link_run(self, run_id: int) -> None:
+        """Make ``.runs/<run id>`` point at this directory."""
+        runs = os.path.join(self.root, RUNS)
+        os.makedirs(runs, exist_ok=True)
+        link = os.path.join(runs, str(run_id))
+        target = os.path.relpath(self.dir, runs)
+        fd, partial = tempfile.mkstemp(dir=runs, prefix='.link-')
+        os.close(fd)
+        os.unlink(partial)
+        os.symlink(target, partial)
+        os.replace(partial, link)
+
     def delete(self) -> None:
-        """Remove the run's chunks, its directory, and empty parents.
+        """Remove the run's chunks, its directory and its link, and empty parents.
 
         Raises :class:`StoreUnavailableError`, leaving the directory, if
         the store fails to delete the chunks.
@@ -436,6 +481,11 @@ class Spool:
             except Exception as error:
                 msg = f'cannot delete the chunks of {self.subpath}: {error}'
                 raise StoreUnavailableError(message=msg) from error
+        with suppress(FileNotFoundError):
+            run_id = self.read_state().run_id
+            if run_id is not None:
+                with suppress(FileNotFoundError):
+                    os.unlink(os.path.join(self.root, RUNS, str(run_id)))
         shutil.rmtree(self.dir, ignore_errors=True)
         parent = os.path.dirname(self.dir)
         while parent != self.root and parent.startswith(self.root + os.sep):
@@ -463,9 +513,9 @@ class Spool:
         """Hold the run's import lock: one import of a run's uploads at a time.
 
         Whoever writes the state holds it: an import, or an abort.
-        Whoever needs both locks takes this one first; an upload takes only
-        the upload lock, so it never waits for an import. Raises as
-        :meth:`lock` does.
+        Whoever needs both locks takes this one first; an upload in the
+        background import mode takes only the upload lock, so it never
+        waits for an import. Raises as :meth:`lock` does.
         """
         if not os.path.exists(self.path(IMPORT_LOCK)) and self.exists():
             # A spool made before there was an import lock.

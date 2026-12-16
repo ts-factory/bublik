@@ -334,6 +334,18 @@ class SpoolTest(SpoolTestCase):
             nodes.truncate(1024**3)
         self.assertLess(self.spool.disk_size(), before + 1024**2)
 
+    def test_link_to_a_run(self):
+        state = self.spool.read_state()
+        state.run_id = 41
+        self.spool.write_state(state)
+        self.spool.link_run(41)
+        self.assertEqual(Spool.for_run(41).dir, self.spool.dir)
+        self.assertIsNone(Spool.for_run(42))
+        self.spool.delete()
+        self.assertIsNone(Spool.for_run(41))
+        self.assertFalse(os.path.exists(self.spool.dir))
+        self.assertEqual(os.listdir(self.root), ['.runs'])
+
 
 class CapsTest(SpoolTestCase):
     @override_settings(LIVE_LOGS_MAX_RUN_SIZE=100)

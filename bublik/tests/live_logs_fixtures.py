@@ -8,6 +8,23 @@ import json
 import struct
 
 
+def eager_imports(test_case) -> None:
+    """Run the live import tasks an upload queues in the upload's call, until the test ends.
+
+    As a worker would run them just after: the tests see the run imported.
+    """
+    from bublik.interfaces.celery import app  # noqa: PLC0415
+
+    saved = (app.conf.task_always_eager, app.conf.task_eager_propagates)
+    app.conf.task_always_eager = True
+    app.conf.task_eager_propagates = True
+
+    def restore():
+        app.conf.task_always_eager, app.conf.task_eager_propagates = saved
+
+    test_case.addCleanup(restore)
+
+
 RING = 0x0004
 MI = 0x0080
 CONTROL_MI = 0x8080

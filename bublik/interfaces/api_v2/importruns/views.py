@@ -139,7 +139,8 @@ class ImportrunsViewSet(ViewSet):
         POST: start a live run. JSON body: ``meta_data`` (the contents of
         meta_data.json) and optional ``project`` (name; defaults to the
         PROJECT meta). Answers the run's ``key``, the ``offset`` to upload
-        from and its ``run_path``. Repeating it for the same run is safe.
+        from, its ``run_path`` and ``run_id`` (null until the uploaded log has
+        started the run). Repeating it for the same run is safe.
         """
         if request.method == 'GET':
             return Response(_live_capabilities(LiveLogsService.capabilities()))
@@ -155,7 +156,9 @@ class ImportrunsViewSet(ViewSet):
         """
         Append bytes to a live run's raw log at ``?offset=N``, which must be
         the log's size. The body is the raw log's bytes from there, optionally
-        with ``Content-Encoding: gzip``. Answers the new ``offset``;
+        with ``Content-Encoding: gzip``. Answers the new ``offset`` and the
+        ``run_id`` as far as the run is imported (null until its import has
+        started the run; uploads are imported in the background by default);
         409 with the right ``offset`` if N is not it; 413 if the chunk, or the
         run, is over its cap, for good; 507 if the spool has no room for now.
         """
@@ -178,7 +181,7 @@ class ImportrunsViewSet(ViewSet):
     @action(detail=False, methods=['post'], url_path=f'live/{LIVE_KEY}/abort')
     @auth_required(as_admin=True)
     def live_abort(self, request, key=None):
-        """The run will not go on: it is over; its logs stay."""
+        """The run will not go on: mark it interrupted; its logs stay readable."""
         return _live_response(lambda: LiveLogsService.abort(key) or {})
 
     @method_decorator(never_cache)

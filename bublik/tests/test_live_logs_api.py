@@ -11,10 +11,12 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import AccessToken
 
+from bublik.core.live_logs import imports
 from bublik.core.live_logs import spool as spool_module
 from bublik.core.live_logs.spool import Spool
 from bublik.data.models import Project, User, UserRoles, UserToken
 from bublik.interfaces.api_v2.importruns import views
+from bublik.interfaces.celery import app
 from bublik.tests import live_logs_fixtures as fx
 
 
@@ -45,6 +47,7 @@ class LiveApiTestCase(APITestCase):
         settings = override_settings(LIVE_LOGS_ENABLED=True, LIVE_LOGS_DIR=self.root)
         settings.enable()
         self.addCleanup(settings.disable)
+        fx.eager_imports(self)
         self.project = Project.objects.create(name='live-project')
         self.admin = User.objects.create_user(
             email='admin@example.com',
@@ -107,7 +110,7 @@ class LiveUploadApiTest(LiveApiTestCase):
         response = self.start()
         self.assertEqual(
             response.data,
-            {'key': key, 'offset': 100, 'run_path': RUN_PATH},
+            {'key': key, 'offset': 100, 'run_path': RUN_PATH, 'run_id': None},
         )
 
     def test_start_with_a_project(self):
@@ -139,7 +142,8 @@ class LiveUploadApiTest(LiveApiTestCase):
         self.assertEqual(response.data['offset'], 100)
         response = self.put(key, 100, self.log[100:])
         self.assertEqual(response.data['offset'], len(self.log))
-        self.assertEqual(Spool.from_key(key).read_raw(0, len(self.log) + 1), self.log)
+        state = Spool.from_key(key).read_state()
+        self.assertEqual(state.records, len(self.steps))
 
     def test_append_gzip(self):
         key = self.start().data['key']
@@ -219,6 +223,17 @@ class LiveUploadApiTest(LiveApiTestCase):
         response = self.put(key, 100, self.log[100:101])
         self.assertEqual(response.status_code, status.HTTP_507_INSUFFICIENT_STORAGE)
         self.assertEqual(response['Retry-After'], str(views.LIVE_NO_ROOM_RETRY_AFTER))
+
+    def test_an_upload_is_answered_before_its_import(self):
+        key = self.start().data['key']
+        # Restored by fx.eager_imports.
+        app.conf.task_always_eager = False
+        with mock.patch.object(imports, 'enqueue') as enqueue:
+            response = self.upload(key, self.steps['first_end'])
+        answer = {'offset': self.steps['first_end'], 'run_id': None}
+        self.assertEqual(dict(response.data), answer)
+        enqueue.assert_called_once()
+        self.assertEqual(Spool.from_key(key).read_state().scanned, 0)
 
     def test_busy_run_is_503_with_retry_after(self):
         key = self.start().data['key']

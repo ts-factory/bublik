@@ -6,7 +6,9 @@ The live upload API: start a live run, append to its raw log, abort it.
 An uploader on the engine host starts a run with its ``meta_data.json``,
 learns the key and the offset to upload from, then sends the bytes the
 raw log has grown by every few seconds, which Bublik keeps in its chunk
-store (:mod:`.store`).
+store (:mod:`.store`). An upload is imported after it
+is answered, by a Celery task, or before, with ``LIVE_LOGS_IMPORT=inline``
+(:mod:`.imports`).
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ import time
 import zlib
 
 from bublik.core.exceptions import get_safe_error_message
-from bublik.core.live_logs import config
+from bublik.core.live_logs import config, feed, imports
 from bublik.core.live_logs.spool import (
     ChunkTooLargeError,
     LiveLogsError,
@@ -46,11 +48,16 @@ class LiveStartDTO:
     key: str
     offset: int
     run_path: str
+    # The run in Bublik; None until the uploaded log has started it.
+    run_id: int | None = None
 
 
 @dataclass
 class LiveAppendDTO:
     offset: int
+    # The run in Bublik as far as the import has got: None until the
+    # import of the uploaded log has started it.
+    run_id: int | None = None
 
 
 def chunk_max() -> int:
@@ -142,6 +149,27 @@ def _gunzip(body: bytes, limit: int) -> bytes:
             return bytes(data)
 
 
+def _append(spool: Spool, offset: int, data: bytes, stored: bytes | None) -> LiveAppendDTO:
+    """Append a chunk to the run's log, holding the locks it needs; import it."""
+    if imports.inline():
+        with spool.import_lock(), spool.lock():
+            state = spool.read_state()
+            before = spool.raw_size()
+            size = spool.append(offset, data, stored)
+            if size > before:
+                state.updated = time.time()
+                imports.import_inline(spool, state)
+        return LiveAppendDTO(offset=size, run_id=state.run_id)
+    with spool.lock():
+        state = spool.read_state()
+        size = spool.append(offset, data, stored)
+        # The chunk table's time is the time of the upload: the state is the import's.
+        wake = size > state.scanned and imports.mark_pending(spool)
+    if wake:
+        imports.enqueue(spool)
+    return LiveAppendDTO(offset=size, run_id=state.run_id)
+
+
 class LiveLogsService:
     @staticmethod
     def capabilities() -> LiveCapabilitiesDTO:
@@ -180,6 +208,7 @@ class LiveLogsService:
             key=spool.key,
             offset=spool.raw_size(),
             run_path=subpath,
+            run_id=spool.read_state().run_id,
         )
 
     @staticmethod
@@ -188,23 +217,31 @@ class LiveLogsService:
     ) -> LiveAppendDTO:
         """Append a chunk of the run's raw log at ``offset``; return the new size.
 
-        Raises the :class:`LiveLogsError` subclasses whose status codes the
-        API answers with: a wrong offset, no room, a busy run.
+        The chunk is imported in the background, or before this returns with
+        ``LIVE_LOGS_IMPORT=inline``. Raises the :class:`LiveLogsError`
+        subclasses whose status codes the API answers with: a wrong offset,
+        no room, a busy run.
         """
         spool = _spool(key)
         data = decode_body(body, encoding)
         # A gzip body is kept as it came: it is the chunk, compressed.
         stored = body if data and (encoding or '').lower() == 'gzip' else None
-        with spool.lock():
-            return LiveAppendDTO(offset=spool.append(offset, data, stored))
+        return _append(spool, offset, data, stored)
 
     @staticmethod
     def abort(key: str) -> None:
-        """The uploader says the run will not go on: it is over; its logs stay."""
+        """The uploader says the run will not go on: the run is over, interrupted.
+
+        What it has uploaded is imported first. Its open results are then
+        closed as the live import closes them after a fatal error, and the
+        run is marked INTERRUPTED; its logs stay.
+        """
         spool = _spool(key)
         with spool.import_lock(), spool.lock():
             state = spool.read_state()
-            state.aborted = True
-            state.finished = True
+            if not imports.inline():
+                imports.clear_pending(spool)
+                state = imports.catch_up(spool)
+            feed.abort(spool, state)
             state.updated = time.time()
             spool.write_state(state)

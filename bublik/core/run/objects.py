@@ -2,6 +2,9 @@
 # Copyright (C) 2016-2023 OKTET Labs Ltd. All rights reserved.
 
 from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
+import json
 
 from django.core.exceptions import MultipleObjectsReturned, ObjectDoesNotExist
 from django.db.models import Count
@@ -32,6 +35,35 @@ from bublik.data.serializers import (
     MetaSerializer,
     TestArgumentSerializer,
 )
+
+
+# The objects an import has found or made, by what they were asked for with.
+_remembered = ContextVar('remembered_objects', default=None)
+
+
+@contextmanager
+def remembered_objects():
+    """
+    Within this context, the metas and expectations shared by many results are
+    looked up once: each lookup takes validating and hashing the data, several
+    queries' worth of time. To be used within a transaction. Yields the objects,
+    to be cleared if a part of the transaction is rolled back.
+    """
+    objects = {}
+    token = _remembered.set(objects)
+    try:
+        yield objects
+    finally:
+        _remembered.reset(token)
+
+
+def _remember(key, make):
+    objects = _remembered.get()
+    if objects is None:
+        return make()
+    if key not in objects:
+        objects[key] = make()
+    return objects[key]
 
 
 def add_test(test_name, result_type, parent_test):
@@ -185,11 +217,18 @@ def add_iteration_result(
     return iteration_result
 
 
+def get_meta(m_data):
+    def make():
+        meta, created = serialize(MetaSerializer, m_data).get_or_create()
+        if created:
+            categorize_meta(meta)
+        return meta
+
+    return _remember(('meta', *sorted(m_data.items())), make)
+
+
 def add_meta_result(m_data, mr_data):
-    meta_serializer = serialize(MetaSerializer, m_data)
-    meta, created = meta_serializer.get_or_create()
-    if created:
-        categorize_meta(meta)
+    meta = get_meta(m_data)
     MetaResult.objects.get_or_create(meta=meta, **mr_data)
 
 
@@ -420,12 +459,11 @@ def get_expectation(
         for index, note in enumerate(notes):
             expect_metas.append({'meta': {'type': 'note', 'value': note}, 'serial': index})
 
-    expectation_serializer = serialize(
-        ExpectationSerializer,
-        {'expectmeta_set': expect_metas},
-    )
-    expectation, _ = expectation_serializer.get_or_create()
-    return expectation
+    def make():
+        data = {'expectmeta_set': expect_metas}
+        return serialize(ExpectationSerializer, data).get_or_create()[0]
+
+    return _remember(('expectation', json.dumps(expect_metas, sort_keys=True)), make)
 
 
 def add_expected_result(

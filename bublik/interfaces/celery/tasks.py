@@ -2,8 +2,10 @@
 # Copyright (C) 2016-2023 OKTET Labs Ltd. All rights reserved.
 
 from datetime import datetime
+from functools import wraps
 import os
 import subprocess
+import time
 from urllib.parse import urljoin
 
 from celery.exceptions import Ignore
@@ -29,7 +31,27 @@ from bublik.data.models import EventLog, Project, TaskExecution, TestIterationRe
 from bublik.interfaces.celery import app
 
 
+# Tasks with no task execution record and no import events: the live import
+# of uploads runs every few seconds for every live run.
+UNTRACKED_TASKS = frozenset({'live_logs.import'})
+
+
+def tracked_only(handler):
+    """Make a handler of Celery signals pass over the untracked tasks."""
+
+    @wraps(handler)
+    def wrapper(sender=None, request=None, **kwargs):
+        # The task is the sender, or its name is, or it is in the request
+        names = (getattr(task, 'name', task) for task in (sender, request))
+        if any(isinstance(name, str) and name in UNTRACKED_TASKS for name in names):
+            return
+        handler(sender=sender, request=request, **kwargs)
+
+    return wrapper
+
+
 @after_task_publish.connect()
+@tracked_only
 def add_received_import_task_event(sender=None, headers=None, body=None, **kwargs):
     task_id = headers['id']
     TaskExecution.objects.update_or_create(
@@ -60,6 +82,7 @@ def add_received_import_task_event(sender=None, headers=None, body=None, **kwarg
 
 
 @task_received.connect()
+@tracked_only
 def add_started_import_task_event(sender=None, request=None, headers=None, body=None, **kwargs):
     task_id = request.id
 
@@ -87,6 +110,7 @@ def add_started_import_task_event(sender=None, request=None, headers=None, body=
 
 
 @task_prerun.connect()
+@tracked_only
 def task_started_handler(sender=None, task_id=None, **kwargs):
     TaskExecution.objects.filter(task_id=task_id).exclude(
         status=TaskExecution.StatusChoices.REVOKED,
@@ -97,6 +121,7 @@ def task_started_handler(sender=None, task_id=None, **kwargs):
 
 
 @task_success.connect()
+@tracked_only
 def add_successful_import_task_event(sender=None, headers=None, body=None, **kwargs):
     task_id = sender.request.id
     TaskExecution.objects.filter(task_id=task_id).update(
@@ -127,6 +152,7 @@ def add_successful_import_task_event(sender=None, headers=None, body=None, **kwa
 
 
 @task_failure.connect()
+@tracked_only
 def add_failed_import_task_event(sender=None, headers=None, body=None, **kwargs):
     task_id = sender.request.id
     TaskExecution.objects.filter(task_id=task_id).update(
@@ -163,6 +189,7 @@ def add_failed_import_task_event(sender=None, headers=None, body=None, **kwargs)
 
 
 @task_revoked.connect()
+@tracked_only
 def add_revoked_import_task_event(sender=None, request=None, terminated=None, **kwargs):
     task_id = request.id
     # A task that finished before its termination landed keeps its outcome
@@ -211,6 +238,7 @@ def add_revoked_import_task_event(sender=None, request=None, terminated=None, **
 
 
 @task_postrun.connect()
+@tracked_only
 def task_finished_handler(sender=None, task_id=None, **kwargs):
     TaskExecution.objects.filter(task_id=task_id).update(finished_at=datetime.now())
 
@@ -411,6 +439,38 @@ def importruns(
             except Exception as e:
                 error_data = get_safe_error_message(e)
                 logger.warning(f'failed to report the import failure by email: {error_data}')
+
+
+# Seconds before a live import whose run another import is busy with tries
+# again, and how many times it does: for an hour, then a later upload
+# queues one again.
+LIVE_IMPORT_BUSY_RETRY = 2
+LIVE_IMPORT_BUSY_TRIES = 1800
+
+
+@app.task(
+    bind=True,
+    name='live_logs.import',
+    acks_late=True,
+    reject_on_worker_lost=True,
+    ignore_result=True,
+    max_retries=LIVE_IMPORT_BUSY_TRIES,
+)
+def live_import(self, subpath):
+    """Import the uploads of a live run that came since its last import."""
+    from bublik.core.live_logs import imports, pace  # noqa: PLC0415
+    from bublik.core.live_logs.spool import SpoolBusyError  # noqa: PLC0415
+
+    eta = self.request.eta
+    if eta and not self.request.retries:
+        due = datetime.fromisoformat(eta) if isinstance(eta, str) else eta
+        pace.started(time.time() - due.timestamp())
+    try:
+        imports.run(subpath)
+    except SpoolBusyError as error:
+        # Another import of the run is going on; this one may have come for
+        # bytes that one will not import. Or the database aborted this one.
+        raise self.retry(exc=error, countdown=LIVE_IMPORT_BUSY_RETRY) from None
 
 
 @app.task(bind=True)
