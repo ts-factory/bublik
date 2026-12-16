@@ -5,7 +5,15 @@ server {
     listen 80;
     server_name 0.0.0.0;
     large_client_header_buffers 16 5120k;
-    
+
+    # API answers are JSON, and nginx compresses only HTML by default.
+    gzip on;
+    gzip_vary on;
+    gzip_proxied any;
+    gzip_comp_level 5;
+    gzip_min_length 1024;
+    gzip_types text/plain text/css application/json application/javascript image/svg+xml;
+
     location = $URL_PREFIX/favicon.ico { access_log off; log_not_found off; }
     location $URL_PREFIX/static/ {
         alias $BUBLIK_WEB_STATIC/static/;
