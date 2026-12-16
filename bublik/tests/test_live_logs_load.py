@@ -13,11 +13,13 @@ from django.test import SimpleTestCase
 from django.test.utils import override_settings
 
 from bublik.core.live_logs import imports, pace, slots
+from bublik.core.live_logs import tail as tail_module
 from bublik.core.log import tools
 from bublik.interfaces.celery import tasks as celery_tasks
 
 # Modules, not their test classes: a class imported here would run here too.
 from bublik.tests import test_live_logs_pages as pages_tests
+from bublik.tests import test_live_logs_tail as tail_tests
 
 
 class SpoolRootTestCase(SimpleTestCase):
@@ -31,23 +33,26 @@ class SpoolRootTestCase(SimpleTestCase):
         self.root = folder.name
 
 
-@override_settings(LIVE_LOGS_PAGE_SLOTS=2)
+@override_settings(LIVE_LOGS_PAGE_SLOTS=2, LIVE_LOGS_TAIL_SLOTS=1)
 class SlotTest(SpoolRootTestCase):
     def test_no_more_than_there_are_slots(self):
-        two = slots.slot(slots.PAGE, 0), slots.slot(slots.PAGE, 0)
-        with two[0], two[1], self.assertRaises(tools.LogBusyError), slots.slot(slots.PAGE, 0):
-            self.fail('a third page')
+        with slots.slot(slots.PAGE, 0), slots.slot(slots.PAGE, 0):
+            with self.assertRaises(tools.LogBusyError), slots.slot(slots.PAGE, 0):
+                self.fail('a third page')
+            # The rows have slots of their own.
+            with slots.slot(slots.TAIL, 0):
+                pass
         with slots.slot(slots.PAGE, 0), slots.slot(slots.PAGE, 0):
             pass
 
     def test_a_failure_frees_the_slot(self):
         for _ in range(3):
-            with self.assertRaises(ValueError), slots.slot(slots.PAGE, 0):
+            with self.assertRaises(ValueError), slots.slot(slots.TAIL, 0):
                 raise ValueError
 
-    @override_settings(LIVE_LOGS_PAGE_SLOTS=0)
+    @override_settings(LIVE_LOGS_TAIL_SLOTS=0)
     def test_no_limit(self):
-        with slots.slot(slots.PAGE, 0), slots.slot(slots.PAGE, 0):
+        with slots.slot(slots.TAIL, 0), slots.slot(slots.TAIL, 0):
             self.assertFalse(os.path.exists(os.path.join(self.root, slots.SLOTS)))
 
 
@@ -115,3 +120,21 @@ class BusyPageTest(pages_tests.LivePagesTestCase):
         # A page already made needs no slot.
         with slots.slot(slots.PAGE):
             self.assertEqual(self.client.get(page).status_code, 200)
+
+
+class BusyTailTest(tail_tests.LiveTailTestCase):
+    @override_settings(LIVE_LOGS_TAIL_SLOTS=1)
+    def test_rows_with_no_slot_free_are_asked_for_again(self):
+        self.upload_to('first_row2')
+        run = self.live_run().id
+        route = f'/api/v2/logs/live/tail/?run={run}'
+        with slots.slot(slots.TAIL):
+            response = self.client.get(route)
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response['Retry-After'], str(tools.RETRY_AFTER))
+        rows = self.client.get(route).json()
+        self.assertTrue(rows['rows'])
+        # With nothing new to make, no slot is needed.
+        with slots.slot(slots.TAIL):
+            answer = tail_module.tail(run, rows['result'], rows['cursor'])
+        self.assertEqual(answer.rows, [])

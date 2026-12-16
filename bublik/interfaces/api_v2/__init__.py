@@ -25,7 +25,7 @@ from .issue.views import (
     TestPickerViewSet,
 )
 from .job_task.views import JobTaskExecutionViewSet
-from .log.views import LogViewSet, live_log
+from .log.views import LogViewSet, live_log, live_tail
 from .management import clear_all_runs_stats_cache, local_logs, meta_categorization
 from .measurement.views import MeasurementViewSet
 from .outside_domains import OutsideDomainsViewSet
@@ -72,6 +72,7 @@ __all__ = [
     'UserTokenViewSet',
     'clear_all_runs_stats_cache',
     'live_log',
+    'live_tail',
     'local_logs',
     'meta_categorization',
     'render_docs',

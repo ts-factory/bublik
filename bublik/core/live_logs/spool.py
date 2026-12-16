@@ -851,6 +851,28 @@ class Spool:
             end_ts=end or None,
         )
 
+    def start_record(self, node: int) -> tuple[bytes, int] | None:
+        """The raw record of a node's start message, and the ID of the node it runs in.
+
+        ``None`` if the node's first indexed record is not its start: no
+        start scanned yet, or a record with its log ID came before it.
+        """
+        entry = self.node(node)
+        entries = self.index_entries(entry.first, entry.first + 1) if entry else []
+        if not entries:
+            return None
+        data = self.read_raw(entries[0].offset, entries[0].length)
+        try:
+            records, _consumed = rawlog.scan(data, 0, entries[0].offset)
+        except rawlog.RawLogError:
+            return None
+        if not records or _control_message(records[0]) != ('test_start', node):
+            return None
+        parent = records[0].mi_message()['msg'].get('parent')
+        if not isinstance(parent, int) or isinstance(parent, bool):
+            parent = 0
+        return data, parent
+
 
 def _control_message(record: rawlog.Record) -> tuple[str, int] | None:
     """``('test_start' | 'test_end', node)`` for the Tester's test start and end messages."""

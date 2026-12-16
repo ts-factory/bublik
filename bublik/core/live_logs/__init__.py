@@ -11,6 +11,7 @@ compressed chunks (:mod:`.store`), with each run's index in a spool of its
 own (:mod:`.spool`), and answers; a Celery task then indexes their records
 (:mod:`.rawlog`) and feeds the test start and end messages among them to the
 live import, so results appear as tests finish (:mod:`.imports`,
-:mod:`.feed`). It serves its log pages, made with TE's tools from the spool
+:mod:`.feed`). It serves the logs: the newest rows of a test (:mod:`.tail`)
+and its proper log pages, made with TE's tools from the spool
 (:mod:`.pages`).
 """

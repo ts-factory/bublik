@@ -3,11 +3,13 @@
 """
 How many requests run TE's log tools at once, over all runs and processes.
 
-The log pages of live runs are made in the web server's requests. A run
-makes one page at a time, but many runs read at once would take all of the
-host's CPU, and the rest of Bublik would wait. So a page is made holding
-one of ``LIVE_LOGS_PAGE_SLOTS`` slots. A request that finds no slot free
-soon is told to ask again.
+The log pages and rows of live runs are made in the web server's requests.
+A run makes one page at a time, but many runs read at once would take all
+of the host's CPU, and the rest of Bublik would wait. So a page is made
+holding one of ``LIVE_LOGS_PAGE_SLOTS`` slots, and the newest rows of a
+test one of ``LIVE_LOGS_TAIL_SLOTS``: they have slots of their own, as they
+take milliseconds and a page may take seconds. A request that finds no slot
+free soon is told to ask again.
 
 A slot is a locked file under ``LIVE_LOGS_DIR/.slots``: the slots of a
 process that dies are free again at once.
@@ -26,7 +28,8 @@ from bublik.core.log.tools import LOCK_POLL, LOCK_WAIT, LogBusyError
 
 SLOTS = '.slots'
 PAGE = 'page'
-SETTINGS = {PAGE: 'LIVE_LOGS_PAGE_SLOTS'}
+TAIL = 'tail'
+SETTINGS = {PAGE: 'LIVE_LOGS_PAGE_SLOTS', TAIL: 'LIVE_LOGS_TAIL_SLOTS'}
 
 
 def _take(folder: str, kind: str, count: int):
@@ -47,7 +50,7 @@ def _take(folder: str, kind: str, count: int):
 
 @contextmanager
 def slot(kind: str, timeout: float = LOCK_WAIT):
-    """Hold a slot for work of ``kind``, :data:`PAGE`.
+    """Hold a slot for work of ``kind``, :data:`PAGE` or :data:`TAIL`.
 
     Raises :class:`LogBusyError` if none is free within ``timeout`` seconds.
     With the setting at 0, there is no limit.

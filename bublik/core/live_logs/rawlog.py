@@ -38,6 +38,10 @@ MI_FIELDS = 4
 TESTER = b'Tester'
 # The user of the Tester's MI messages on test starts and ends.
 CONTROL = b'Control'
+# The users of the records that open a step of a test and a step within it:
+# TE nests the rows after one in it, and a sub-step in the step before it.
+STEP = b'Step'
+SUBSTEP = b'SubStep'
 
 
 class RawLogError(Exception):
@@ -96,6 +100,42 @@ class Record:
         except (ValueError, UnicodeDecodeError):
             return None
         return message if isinstance(message, dict) else None
+
+
+def user_field(record: bytes | bytearray) -> tuple[int, int] | None:
+    """Where the user name is in the bytes of a record: its offset and length."""
+    pos = HEADER.size
+    try:
+        (length,) = FIELD_LENGTH.unpack_from(record, pos)
+        if length == END_OF_RECORD:
+            return None
+        pos += FIELD_LENGTH.size + length
+        (length,) = FIELD_LENGTH.unpack_from(record, pos)
+    except struct.error:
+        return None
+    pos += FIELD_LENGTH.size
+    if length == END_OF_RECORD or pos + length > len(record):
+        return None
+    return pos, length
+
+
+def with_user(record: bytes | bytearray, user: bytes, like: bytes | bytearray) -> bytes:
+    """A copy of a record under another user name, with the time of the record ``like``."""
+    where = user_field(record)
+    if where is None:
+        return bytes(record)
+    pos, length = where
+    version, _sec, _usec, level, log_id = HEADER.unpack_from(record)
+    _version, sec, usec, _level, _log_id = HEADER.unpack_from(like)
+    return b''.join(
+        (
+            HEADER.pack(version, sec, usec, level, log_id),
+            record[HEADER.size : pos - FIELD_LENGTH.size],
+            FIELD_LENGTH.pack(len(user)),
+            user,
+            record[pos + length :],
+        )
+    )
 
 
 def check_header(data: bytes) -> None:

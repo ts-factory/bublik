@@ -1,16 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2016-2023 OKTET Labs Ltd. All rights reserved.
 
+from dataclasses import asdict
+
 from django.http import FileResponse, Http404, HttpResponse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
-from rest_framework.decorators import action
+from rest_framework.decorators import action, api_view
 from rest_framework.mixins import RetrieveModelMixin
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
 
 from bublik.core.live_logs import pages as live_pages
 from bublik.core.live_logs.spool import LiveLogsError, SpoolBusyError
+from bublik.core.live_logs.tail import tail
 from bublik.core.log.services import LogService
 from bublik.core.log.tools import RETRY_AFTER, LogBusyError, LogGenerationError
 from bublik.core.shortcuts import get_origin
@@ -27,6 +30,7 @@ from bublik.interfaces.api_v2.log.serializers import (
 __all__ = [
     'LogViewSet',
     'live_log',
+    'live_tail',
 ]
 
 
@@ -64,6 +68,36 @@ class LogViewSet(RetrieveModelMixin, GenericViewSet):
         # The custom exception handler will format the response
         content = LogService.fetch_log_content(forward_url)
         return Response(data=content)
+
+
+@never_cache
+@api_view(['GET'])
+def live_tail(request):
+    """
+    The newest log rows of a test of a live run.
+    Route: /api/v2/logs/live/tail/?run=<run id>&result=<result id>&after=<cursor>&limit=<n>.
+    Without ``result``, the rows of the test running now. The first answer
+    for a test (no cursor of it in ``after``) has the header of its log page
+    in ``header``, as of the start of the test. 404 once the run has no live
+    logs.
+    """
+    params = request.query_params
+    if not params.get('run'):
+        return Response({'message': 'run is required'}, status=400)
+    try:
+        rows = tail(
+            params['run'], params.get('result'), params.get('after'), params.get('limit')
+        )
+    except LiveLogsError as error:
+        return _retry_later(
+            Response({'message': error.message}, status=error.status_code), error
+        )
+    except FileNotFoundError:
+        # Handed over to the final logs, or swept, meanwhile.
+        return Response({'message': 'this run has no live logs'}, status=404)
+    except LogGenerationError as error:
+        return _retry_later(Response({'message': error.message}, status=503), error)
+    return Response(asdict(rows))
 
 
 def _retry_later(response, error):
