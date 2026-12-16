@@ -18,6 +18,7 @@ __pycache__/
 
 logs/
 secret.txt
+live-logs/
 flower.db
 
 # Came from templates
