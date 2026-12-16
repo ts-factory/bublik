@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 OKTET Labs Ltd. All rights reserved.
+"""The ``LIVE_LOGS_*`` settings, with their defaults."""
+
+from __future__ import annotations
+
+import os
+
+from django.conf import settings
+
+
+GIB = 1024**3
+MIB = 1024**2
+
+DEFAULTS = {
+    # LIVE_LOGS_DIR: <BASE_DIR>/live-logs, see spool_root().
+    'LIVE_LOGS_MAX_RUN_SIZE': 4 * GIB,
+    # 0: no cap.
+    'LIVE_LOGS_MAX_TOTAL_SIZE': 0,
+    'LIVE_LOGS_MIN_FREE': 2 * GIB,
+    # Decompressed chunks a process keeps for reading again, in bytes.
+    'LIVE_LOGS_CHUNK_CACHE': 64 * MIB,
+}
+
+
+def setting(name: str):
+    return getattr(settings, name, DEFAULTS[name])
+
+
+def spool_root() -> str:
+    return getattr(settings, 'LIVE_LOGS_DIR', None) or os.path.join(
+        settings.BASE_DIR,
+        'live-logs',
+    )
+
+
+def int_setting(name: str) -> int:
+    return int(setting(name))

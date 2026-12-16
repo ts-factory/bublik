@@ -5,5 +5,6 @@ Live logs: the logs and results of a TE run while it is still going.
 
 The engine host uploads the run's raw log as it grows (``tmp_raw_log``, which
 TE's Logger writes append-only), a few seconds' worth of bytes at a time. Bublik
-reads the records of the log itself (:mod:`.rawlog`).
+keeps the bytes as compressed chunks (:mod:`.store`) and an index of their
+records (:mod:`.rawlog`) in a spool (:mod:`.spool`).
 """
