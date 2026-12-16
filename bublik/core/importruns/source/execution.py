@@ -29,6 +29,7 @@ from bublik.core.run.objects import (
     set_run_count,
     set_run_import_mode,
 )
+from bublik.core.run.plan import drop_plan, save_imported_plan
 from bublik.data.models import TestIterationResult
 
 
@@ -289,6 +290,11 @@ def incremental_import(run_log, project_id, meta_data, run_completed, force):
         )
     else:
         logger.info('there is no iterations in this run. Skip handling.')
+
+    if run_completed:
+        drop_plan(run.id)
+    elif run_log.get('plan'):
+        save_imported_plan(run, run_log)
 
     tags = run_log.get('tags', [])
     add_tags(run, tags)

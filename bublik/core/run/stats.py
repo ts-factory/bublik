@@ -53,6 +53,7 @@ from bublik.core.run.dto import (
 )
 from bublik.core.run.external_links import is_http_url, shorten_url
 from bublik.core.run.filter_expression import filter_by_expression
+from bublik.core.run.plan import PlannedNode, planned_id
 from bublik.core.run.results import RunResults
 from bublik.core.run.tests_organization import build_test_paths
 from bublik.core.utils import key_value_dict_transforming, key_value_list_transforming
@@ -155,6 +156,59 @@ def _run_stats_data_to_result(stats_data):
         stats=RunStatsValues(**stats_data['stats']),
         comments=[RunStatsComment(**comment) for comment in stats_data.get('comments', [])],
     )
+
+
+def add_planned_stats(stats: RunStatsResult, pending: dict) -> None:
+    """Add what a run still going has yet to run (see :func:`pending_of_run`)
+    under its started packages and sessions in ``stats``; count the test
+    iterations yet to run in ``planned_tests`` of each node.
+
+    The iterations yet to run of the test a package is running go to that
+    test's node rather than to a node of their own.
+    """
+    zero = dict.fromkeys(RunStatsValues.__dataclass_fields__, 0)
+
+    def planned_node(item: PlannedNode, parent: RunStatsResult) -> RunStatsResult:
+        node = RunStatsResult(
+            result_id=planned_id(item),
+            exec_seqno=None,
+            parent_id=parent.result_id,
+            type=item.type,
+            test_id=None,
+            test_name=item.name,
+            period='',
+            path=[*parent.path, item.name],
+            objective='',
+            children=[],
+            stats=RunStatsValues(**zero),
+            comments=[],
+            planned=True,
+            planned_tests=item.tests,
+        )
+        node.children = [planned_node(child, node) for child in item.children]
+        return node
+
+    def walk(node: RunStatsResult) -> int:
+        for child in node.children:
+            walk(child)
+        planned = pending.get(node.result_id) if not node.planned else None
+        if planned:
+            first, last = planned[0], node.children[-1] if node.children else None
+            if (
+                last is not None
+                and not last.planned
+                and first.type == ResultType.TEST
+                and last.type == ResultType.TEST
+                and last.test_name == first.name
+            ):
+                last.planned_tests += first.iterations
+                planned = planned[1:]
+            node.children.extend(planned_node(item, node) for item in planned)
+        if not node.planned:
+            node.planned_tests = sum(child.planned_tests for child in node.children)
+        return node.planned_tests
+
+    walk(stats)
 
 
 def add_comments(node, tests_comments):

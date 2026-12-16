@@ -42,6 +42,7 @@ from bublik.core.run.objects import (
     remembered_objects,
     set_run_status,
 )
+from bublik.core.run.plan import advance_plan, drop_plan, save_plan
 from bublik.core.utils import create_event, create_import_job, get_import_job_task
 from bublik.data.models import EventLog, TestIterationResult
 
@@ -118,6 +119,10 @@ class Feed:
         self.run_id = state.run_id
         # The objects shared by results looked up so far (remembered_objects())
         self.shared = shared
+        # Packages and sessions started by plan ID, and the highest plan ID
+        # started, in this pass: the run's plan is advanced once with them.
+        self.plan_groups: dict[int, int] = {}
+        self.last_plan_id = -1
 
     def handle(self, record: rawlog.Record) -> None:
         if not record.is_mi:
@@ -142,7 +147,10 @@ class Feed:
             if self.context is None:
                 msg = f'{kind} before the execution plan'
                 raise ValueError(msg)
-            self.context.feed([_event(kind, message, record)])
+            event = _event(kind, message, record)
+            self.context.feed([event])
+            if kind == 'test_start':
+                self.started(event)
             if kind == 'test_end' and not self.context.executing_something():
                 self.context.finish({'ts': record.ts})
                 self.state.feed = FEED_DONE
@@ -154,18 +162,30 @@ class Feed:
         if not isinstance(plan, dict):
             msg = 'the execution plan is not an object'
             raise ValueError(msg)
+        plan = _name_sessions(plan)
         self.context = LiveLogContext(
             {
                 'meta_data': self.spool.meta_data(),
-                'plan': _name_sessions(plan),
+                'plan': plan,
                 'tags': self.state.tags,
                 'interval': config.int_setting('LIVE_LOGS_INTERVAL'),
                 'ts': record.ts,
             },
         )
         self.run_id = self.context.run.id
+        save_plan(self.context.run, plan)
         self.state.tags = None
         self.state.feed = FEED_RUNNING
+
+    def started(self, event: dict) -> None:
+        """Note how far a test, package or session that has just started
+        takes the run through its plan."""
+        top = self.context.test_stack[-1] if self.context.test_stack else None
+        if top is None or top.plan_id != event.get('plan_id'):
+            return
+        self.last_plan_id = max(self.last_plan_id, top.plan_id)
+        if event.get('node_type') in ('pkg', 'session'):
+            self.plan_groups[top.plan_id] = top.result.id
 
     def artifact(self, record: rawlog.Record) -> None:
         """Attach an artifact to its test's result; one that cannot be is skipped."""
@@ -274,10 +294,16 @@ def _feed(spool: Spool, state: SpoolState, records: list[rawlog.Record]) -> None
             if state.feed == FEED_DONE:
                 break
     state.run_id = work.run_id
+    done = state.feed == FEED_DONE
+    if work.run_id is not None:
+        if done:
+            drop_plan(work.run_id)
+        elif work.last_plan_id >= 0:
+            advance_plan(work.run_id, work.plan_groups, work.last_plan_id)
     if work.context is not None:
         state.project_id = work.context.project.id
     # The context is done with: it is not inflated again.
-    going = work.context is not None and state.feed != FEED_DONE
+    going = work.context is not None and not done
     state.context = dump_context(work.context, keep=False) if going else None
 
 
@@ -316,6 +342,8 @@ def interrupt(state: SpoolState) -> None:
             context.fatal_error()
         else:
             interrupt_run(state.run_id)
+        # The run has ended: what it had yet to run never will.
+        drop_plan(state.run_id)
     state.context = None
     if state.feed != FEED_FAILED:
         state.feed = FEED_DONE

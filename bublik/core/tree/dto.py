@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 @dataclass
 class TreeNodeDTO:
     id: int
-    start: datetime
+    start: datetime | None
     name: str | None
     entity: str | None
     has_error: bool
@@ -22,6 +22,10 @@ class TreeNodeDTO:
     children: list[int] | None = None
     # Started, not finished, in a run that has not finished.
     running: bool = False
+    # In the plan of a run still going, not started yet: the ID is below zero.
+    planned: bool = False
+    # A planned test: how many of its iterations, in a row, the node stands for.
+    iterations: int | None = None
 
 
 @dataclass
