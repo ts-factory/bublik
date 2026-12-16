@@ -217,6 +217,28 @@ def import_run(  # noqa: C901
             # Load meta_data.json
             meta_data = MetaData.load(meta_data_path, project)
         else:
+            files_saved = False
+            if project is not None:
+                # Save to process dir available files for generating metadata
+                files_to_try = ConfigServices.getattr_from_global(
+                    GlobalConfigs.PER_CONF.name,
+                    'FILES_TO_GENERATE_METADATA',
+                    project_id=project.id,
+                )
+                for filename in files_to_try:
+                    filename_saved = save_url_to_dir(run_source_url, process_dir, filename)
+                    if filename_saved:
+                        logger.info(f'Save {filename} for generating metadata')
+                        files_saved = True
+
+            # Metadata must not be generated from nothing
+            if not log_file and not files_saved:
+                msg = (
+                    'no run data found at the run source URL: there are no run logs '
+                    'and no metadata'
+                )
+                raise ImportrunsError(message=msg)
+
             if project is None:
                 error_msg = (
                     'meta_data.json not found. You must either add meta_data.json '
@@ -227,17 +249,6 @@ def import_run(  # noqa: C901
                 raise ImportrunsError(
                     message=error_msg,
                 )
-
-            # Save to process dir available files for generating metadata
-            files_to_try = ConfigServices.getattr_from_global(
-                GlobalConfigs.PER_CONF.name,
-                'FILES_TO_GENERATE_METADATA',
-                project_id=project.id,
-            )
-            for filename in files_to_try:
-                filename_saved = save_url_to_dir(run_source_url, process_dir, filename)
-                if filename_saved:
-                    logger.info(f'Save {filename} for generating metadata')
 
             # Generate meta_data.json from available data
             meta_data = MetaData.generate(process_dir, project.name)
