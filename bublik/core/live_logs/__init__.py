@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 OKTET Labs Ltd. All rights reserved.
+"""
+Live logs: the logs and results of a TE run while it is still going.
+
+The engine host uploads the run's raw log as it grows (``tmp_raw_log``, which
+TE's Logger writes append-only), a few seconds' worth of bytes at a time. Bublik
+reads the records of the log itself (:mod:`.rawlog`).
+"""
