@@ -1,14 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2016-2023 OKTET Labs Ltd. All rights reserved.
 
+from unittest.mock import patch
+
 from django.test import TestCase
 
 from bublik.core.importruns.milog import HandlerArtifacts
+from bublik.core.shortcuts import serialize
 from bublik.data.models import (
     ChartView,
     Measurement,
     MeasurementResult,
     MeasurementResultList,
+    View,
 )
 from bublik.tests.fake_generator import gen_test_iteration_result_simple
 
@@ -160,3 +164,40 @@ class MiLogUndefinedValueTest(TestCase):
         assert list(chart_views.values_list('measurement', flat=True)) == [
             self.measurement(2).id,
         ]
+
+
+class MiLogFailedMetaTest(TestCase):
+    def setUp(self):
+        self.result = gen_test_iteration_result_simple('2077.01.01')
+        self.mi_log = {
+            'type': 'measurement',
+            'version': '1',
+            'tool': 'mytool',
+            'results': [result(1, [entry(1, aggr='max')])],
+            'views': [
+                {
+                    'name': 'graph1',
+                    'type': 'point',
+                    'value': {'name': 'name1', 'type': 'type1', 'aggr': 'max'},
+                },
+            ],
+        }
+
+    def handle_failing_on(self, meta_type):
+        def failing_serialize(serializer_class, data, **kwargs):
+            if data.get('type') == meta_type:
+                msg = 'failed to add a meta'
+                raise ValueError(msg)
+            return serialize(serializer_class, data, **kwargs)
+
+        with patch('bublik.data.serializers.measurement.serialize', failing_serialize):
+            HandlerArtifacts(self.result).handle_mi_artifact(self.mi_log)
+
+    def test_measurement_is_not_left_without_some_of_its_metas(self):
+        self.handle_failing_on('measurement_subject')
+        assert not Measurement.objects.exists()
+
+    def test_view_is_not_left_without_some_of_its_metas(self):
+        self.handle_failing_on('measurement_view')
+        assert Measurement.objects.exists()
+        assert not View.objects.exists()
