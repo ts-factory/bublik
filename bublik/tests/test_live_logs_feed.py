@@ -11,6 +11,7 @@ from django.db import OperationalError
 from django.test import TestCase
 from django.test.utils import override_settings
 
+from bublik.core.history.services import HistoryService
 from bublik.core.importruns import ImportMode
 from bublik.core.importruns.live.check import livelog_check_run_timeout
 from bublik.core.live_logs import feed, imports
@@ -264,6 +265,15 @@ class RunningResultTest(LiveFeedTestCase):
         self.assertFalse(any(node.running for node in tree.values()))
         rows = generate_results_details(self.results().values())
         self.assertFalse(any(row['running'] for row in rows))
+
+    def test_history_leaves_out_the_running_test(self):
+        self.upload_to('second_row1')
+        day = self.live_run().start.date().isoformat()
+        for name, count in (('first', 1), ('second', 0)):
+            history = HistoryService.get_history(name, from_date=day, to_date=day)
+            self.assertEqual(len(history.results), count, name)
+            grouped = HistoryService.get_history_grouped(name, from_date=day, to_date=day)
+            self.assertEqual(grouped.counts.total_results, count, name)
 
     def test_the_tree_api_sends_running(self):
         self.upload_to('first_row1')
