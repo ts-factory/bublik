@@ -160,8 +160,14 @@ def import_run(  # noqa: C901
 
         logger.info(f'downloading and parsing meta_data at {process_dir=}')
 
-        # Fetch meta_data.json if available
-        meta_data_saved = save_url_to_dir(run_source_url, process_dir, 'meta_data.json')
+        # Fetch meta_data.json if available. If the server fails to give it, it must not
+        # be taken as missing, as metadata generated instead would replace it
+        meta_data_saved = save_url_to_dir(
+            run_source_url,
+            process_dir,
+            'meta_data.json',
+            raise_on_error=True,
+        )
 
         # Fetch available logs, convert and load JSON log
         log_files = [
