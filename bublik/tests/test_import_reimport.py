@@ -6,6 +6,7 @@ from unittest import mock
 from django.test import TestCase
 from django.utils import timezone
 
+from bublik.core.exceptions import ImportrunsError
 from bublik.core.importruns.source import execution
 from bublik.core.run.classification import ClassificationService
 from bublik.data import models
@@ -184,3 +185,58 @@ class ReimportFlagTest(TestCase):
         run.finish = None
         run.save()
         assert self._import(run.id) is True
+
+
+@data.isolated_caches
+class ImportWithoutLogTest(TestCase):
+    """A run is imported again, but its log is not available or has no items."""
+
+    def setUp(self):
+        self.project = models.Project.objects.create(name='proj')
+        self.run_row = data.run(self.project)
+        mock.patch.object(execution, 'identify_run', return_value=self.run_row.id).start()
+        mock.patch.object(execution, 'set_run_import_mode').start()
+        self.addCleanup(mock.patch.stopall)
+        now = timezone.now()
+        self.meta_data = mock.Mock(run_start=now, run_finish=now)
+
+    def _import(self, force=True, run_completed=True, run_log=None):
+        return execution.incremental_import(
+            run_log,
+            self.project.id,
+            self.meta_data,
+            run_completed=run_completed,
+            force=force,
+        )
+
+    def _add_result(self):
+        data.result(self.run_row, data.iteration(data.TestTree().ping))
+
+    def _assert_left_as_it_is(self, **kwargs):
+        with self.assertRaisesMessage(ImportrunsError, 'run logs not found'):
+            self._import(**kwargs)
+        self.meta_data.handle.assert_not_called()
+
+    def test_run_having_results_is_left_as_it_is(self):
+        self._add_result()
+        for run_completed in (True, False):
+            with self.subTest(run_completed=run_completed):
+                self._assert_left_as_it_is(run_completed=run_completed)
+
+    def test_log_without_items_is_taken_as_missing(self):
+        self._add_result()
+        self._assert_left_as_it_is(run_log={'iters': []})
+
+    def test_unfinished_run_having_results_is_left_as_it_is(self):
+        self._add_result()
+        self.run_row.finish = None
+        self.run_row.save()
+        self._assert_left_as_it_is(force=False)
+
+    def test_finished_run_is_not_imported_again_without_force(self):
+        self._add_result()
+        assert self._import(force=False) == (self.run_row, False)
+
+    def test_metadata_of_run_without_results_is_updated(self):
+        assert self._import() == (self.run_row, True)
+        self.meta_data.handle.assert_called_once_with(self.run_row, True)
