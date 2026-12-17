@@ -66,7 +66,7 @@ class MetaData:
             return MetaData(meta_data_file.read(), project)
 
     @staticmethod
-    def generate(process_dir, project_name):
+    def generate(process_dir, project):
         logger = get_task_or_server_logger()
         logger.info(f'generate meta_data.json at {process_dir}')
         try:
@@ -75,7 +75,7 @@ class MetaData:
                 MetaData.FMT_META_DATA_GENERATE.format(
                     path_meta_data_script=path_meta_data_script,
                     process_dir=process_dir,
-                    project=project_name,
+                    project=project.name,
                 ),
             )
             logger.info(f'running command: {cmd}')
@@ -87,7 +87,7 @@ class MetaData:
                 msg,
             ) from e
 
-        return MetaData.load(os.path.join(process_dir, 'meta_data.json'))
+        return MetaData.load(os.path.join(process_dir, 'meta_data.json'), project)
 
     def __check_metadata(self, meta_data):
         logger = get_task_or_server_logger()
@@ -283,13 +283,14 @@ class MetaData:
         new = []
         matched = []
 
-        # Metas storing an import id and tags are not a part of metadata, nor is
-        # the compromised mark users set on a run (see mark_run_compromised()).
+        # Metas storing an import id and tags are not a part of metadata, nor are
+        # the comment users leave on a run (see RunService.create_run_comment())
+        # and the compromised mark they set on it (see mark_run_compromised()).
         # Therefore, they are excluded from the metadata processing statistics
         # and are never deleted here.
         existing = MetaResult.objects.filter(
             Q(result=run)
-            & ~Q(meta__type__in=('import', 'tag'))
+            & ~Q(meta__type__in=('import', 'tag', 'comment'))
             & ~Q(meta__name='compromised', meta__type='note'),
         )
         deleted = existing._clone()

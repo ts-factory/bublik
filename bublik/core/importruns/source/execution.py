@@ -7,6 +7,7 @@ from django.core.management import call_command
 from django.db import transaction
 
 from bublik.core.datetime_formatting import get_run_tz, to_db_format, utc_ts_to_dt
+from bublik.core.exceptions import ImportrunsError
 from bublik.core.importruns import ImportMode, identify_run
 from bublik.core.importruns.live.plan_tracking import PlanItem
 from bublik.core.importruns.milog import HandlerArtifacts
@@ -221,6 +222,11 @@ def incremental_import(run_log, project_id, meta_data, run_completed, force):
         # It's always OK to add to imports that were originally online
         if run.finish and not was_online and not force:
             return run, False
+        # Without its log, only the metadata of the run could be imported again, and
+        # what came from the log and is stored next to it would be lost
+        if not run_log and TestIterationResult.objects.filter(test_run=run).exists():
+            msg = 'run logs not found, so the run already having results is left as it is'
+            raise ImportrunsError(message=msg, debug_details=[f'Run ID: {run.id}'])
         if run_completed:
             run.start = run_start
             run.finish = run_finish

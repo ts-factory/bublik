@@ -160,8 +160,14 @@ def import_run(  # noqa: C901
 
         logger.info(f'downloading and parsing meta_data at {process_dir=}')
 
-        # Fetch meta_data.json if available
-        meta_data_saved = save_url_to_dir(run_source_url, process_dir, 'meta_data.json')
+        # Fetch meta_data.json if available. If the server fails to give it, it must not
+        # be taken as missing, as metadata generated instead would replace it
+        meta_data_saved = save_url_to_dir(
+            run_source_url,
+            process_dir,
+            'meta_data.json',
+            raise_on_error=True,
+        )
 
         # Fetch available logs, convert and load JSON log
         log_files = [
@@ -234,13 +240,23 @@ def import_run(  # noqa: C901
                 'FILES_TO_GENERATE_METADATA',
                 project_id=project.id,
             )
+            files_saved = False
             for filename in files_to_try:
                 filename_saved = save_url_to_dir(run_source_url, process_dir, filename)
                 if filename_saved:
                     logger.info(f'Save {filename} for generating metadata')
+                    files_saved = True
+
+            # Metadata generated from nothing must not replace that of an existing run
+            if not log_file and not files_saved:
+                msg = (
+                    'no run data found at the run source URL: there are no run logs, '
+                    'meta_data.json or files to generate it from'
+                )
+                raise ImportrunsError(message=msg)
 
             # Generate meta_data.json from available data
-            meta_data = MetaData.generate(process_dir, project.name)
+            meta_data = MetaData.generate(process_dir, project)
 
         project = meta_data.project if project is None else project
         logger.info(f'the project name is {project.name}')
