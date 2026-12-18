@@ -29,7 +29,7 @@ from uuid import UUID
 
 from django.conf import settings
 from django.db import connection
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 
 from bublik.core.exceptions import BublikAPIError, NotFoundError
@@ -40,6 +40,7 @@ from bublik.core.run.external_links import find_sources
 from bublik.core.utils import create_import_job
 from bublik.data.models import (
     EventLog,
+    Expectation,
     JobTaskExecutionResult,
     TaskExecution,
     TestIterationResult,
@@ -70,8 +71,32 @@ class RunCriterion:
         raise NotImplementedError
 
 
+class MissingTagExpression(RunCriterion):
+    name = 'missing-tag-expression'
+    help = (
+        'Runs with an unexpected result whose expected results have no tag expression: '
+        'from v1.10.0 until v2.20.0, the import of run logs did not save it for '
+        'unexpected results. '
+        'Expected results of TRC "default" entries and those taken from the obtained '
+        'results, if the log has none, have no tag expression either, so runs having '
+        'them are selected too.'
+    )
+
+    def filter(self, runs):
+        untagged_links = Expectation.results.through.objects.filter(
+            testiterationresult_id=OuterRef('pk'),
+        ).exclude(expectation__expectmeta__meta__type='tag_expression')
+        untagged_unexpected = TestIterationResult.objects.filter(
+            test_run_id=OuterRef('pk'),
+            meta_results__meta__type='err',
+        ).filter(Exists(untagged_links))
+        return runs.filter(Exists(untagged_unexpected))
+
+
 # The criteria runs can be selected by, by their names
-RUN_CRITERIA: dict[str, RunCriterion] = {}
+RUN_CRITERIA: dict[str, RunCriterion] = {
+    criterion.name: criterion for criterion in (MissingTagExpression(),)
+}
 
 
 # The time of the last successful import of each of the given runs. Since v0.2.0,
