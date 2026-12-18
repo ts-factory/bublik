@@ -33,7 +33,7 @@ from bublik.core.logging import get_task_or_server_logger
 from bublik.core.run.actions import prepare_cache_for_completed_run
 from bublik.core.run.metadata import MetaData
 from bublik.core.run.objects import add_import_id, add_run_log
-from bublik.core.url import save_url_to_dir
+from bublik.core.url import save_url_to_dir, url_exists
 from bublik.core.utils import create_event, get_import_job_task
 from bublik.data.models import EventLog, GlobalConfigs, JobTaskExecutionResult, Project
 from bublik.data.schemas.services import load_schema
@@ -45,6 +45,35 @@ from bublik.data.schemas.services import load_schema
 # that failed, e.g. to be retried after losing the connection to the database,
 # are not counted.
 MAX_IMPORT_ATTEMPTS = 3
+
+# The files of run logs, in the order they are looked for at the run source URL
+RUN_LOG_FILES = (
+    'bublik.json',
+    'bublik.xml',
+    'log.json.xz',
+    'log.xml.xz',
+    'raw_log_bundle.tpxz',
+)
+
+# Seconds to wait for the server when checking a file of run logs
+LOGS_CHECK_TIMEOUT = 30
+
+
+def run_logs_available(run_source_url):
+    """
+    Whether the logs of the run are available at its source URL, without
+    downloading them: None if this cannot be told, e.g. the server fails or
+    cannot be reached. The other files are then not asked for, as the server
+    would most likely fail for them as well.
+    """
+    for file_name in RUN_LOG_FILES:
+        exists = url_exists(
+            os.path.join(run_source_url, file_name),
+            timeout=LOGS_CHECK_TIMEOUT,
+        )
+        if exists is not False:
+            return exists
+    return False
 
 
 def with_import_events(func):
@@ -164,15 +193,8 @@ def import_run(  # noqa: C901
         meta_data_saved = save_url_to_dir(run_source_url, process_dir, 'meta_data.json')
 
         # Fetch available logs, convert and load JSON log
-        log_files = [
-            'bublik.json',
-            'bublik.xml',
-            'log.json.xz',
-            'log.xml.xz',
-            'raw_log_bundle.tpxz',
-        ]
         log_file = next(
-            (f for f in log_files if save_url_to_dir(run_source_url, process_dir, f)),
+            (f for f in RUN_LOG_FILES if save_url_to_dir(run_source_url, process_dir, f)),
             None,
         )
         if log_file:
