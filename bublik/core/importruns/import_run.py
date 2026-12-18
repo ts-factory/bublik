@@ -177,6 +177,7 @@ def import_run(  # noqa: C901
     date_from: datetime = datetime.min,
     date_to: datetime = datetime.max,
     force: bool = False,
+    run_id: int | None = None,
 ):
     logger = get_task_or_server_logger()
 
@@ -321,6 +322,7 @@ def import_run(  # noqa: C901
                 meta_data,
                 run_completed,
                 force,
+                known_run_id=run_id,
             )
             if created:
                 add_import_id(run, task_id)

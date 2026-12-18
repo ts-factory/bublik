@@ -240,7 +240,7 @@ def is_database_connection_lost(error: BaseException) -> bool:
 
 
 @app.task(bind=True, name='import', acks_late=True, reject_on_worker_lost=True)
-def importruns(
+def importruns(  # noqa: PLR0913, PLR0917
     self,
     requesting_host,
     job_id,
@@ -249,6 +249,7 @@ def importruns(
     date_from,
     date_to,
     force,
+    run_id=None,
 ):
     task_id = self.request.id
     os.environ['TASK_ID'] = task_id
@@ -288,7 +289,12 @@ def importruns(
         logger.info(f'[FROM]: {date_from or ""}')
         logger.info(f'[TO]:   {date_to or ""}')
         logger.info(f'[URL]:  {run_source_url}')
-        logger.info(f'[RUN]:  curl {query_url}')
+        if run_id is None:
+            logger.info(f'[RUN]:  curl {query_url}')
+        else:
+            # The API cannot import a run by its ID, so no command repeating
+            # the import is given
+            logger.info(f'[RUN ID]: {run_id}')
 
         import_run(
             job_id=job_id,
@@ -326,6 +332,7 @@ def importruns(
                 )
             ),
             force=force,
+            run_id=run_id,
         )
 
         return task_id

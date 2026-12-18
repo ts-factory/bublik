@@ -7,6 +7,7 @@ from django.core.management import call_command
 from django.db import transaction
 
 from bublik.core.datetime_formatting import get_run_tz, to_db_format, utc_ts_to_dt
+from bublik.core.exceptions import ImportrunsError
 from bublik.core.importruns import ImportMode, identify_run
 from bublik.core.importruns.live.plan_tracking import PlanItem
 from bublik.core.importruns.milog import HandlerArtifacts
@@ -206,14 +207,24 @@ def handle_iteration(  # noqa: PLR0913, PLR0917
 
 @MeasureTime('incremental import')
 @transaction.atomic
-def incremental_import(run_log, project_id, meta_data, run_completed, force):
+def incremental_import(run_log, project_id, meta_data, run_completed, force, known_run_id=None):
+    """
+    Import the run, found by its key metas. If the run to import is known, it is
+    imported whatever its key metas, e.g. if they are configured differently since
+    its earlier import, but not if they are those of another run.
+    """
     logger = get_task_or_server_logger()
 
     run_start = meta_data.run_start
     run_finish = meta_data.run_finish if run_completed else None
 
     force_update = False
-    run_id = identify_run(meta_data.key_metas)
+    run_id = identify_run(meta_data.key_metas, known_run_id)
+    if known_run_id is not None:
+        if run_id is not None and run_id != known_run_id:
+            msg = f'the run logs are those of another run: {run_id}'
+            raise ImportrunsError(message=msg, debug_details=[f'Run ID: {known_run_id}'])
+        run_id = known_run_id
 
     if run_id:
         run = TestIterationResult.objects.get(id=run_id)
