@@ -46,3 +46,26 @@ class MissingTagExpressionTest(TestCase):
     def test_run_with_expected_result_without_tag_expression_is_not_selected(self):
         self.add_run(tag_expression=None, unexpected=False)
         assert self.select() == set()
+
+
+class DuplicatedExpectedResultsTest(TestCase):
+    def add_run(self, *expected_results):
+        run, result = add_run_with_result()
+        for expected_result in expected_results:
+            add_expected_result(result, *expected_result)
+        return run
+
+    def select(self):
+        return select('duplicated-expected-results')
+
+    def test_run_with_expected_results_of_the_same_result_and_verdicts_is_selected(self):
+        run = self.add_run(('FAILED', ['verdict']), ('FAILED', ['verdict'], 'tag'))
+        assert self.select() == {run.id}
+
+    def test_run_with_expected_results_of_different_results_is_not_selected(self):
+        self.add_run(('PASSED',), ('FAILED', ['verdict']))
+        assert self.select() == set()
+
+    def test_run_with_expected_results_of_different_verdicts_is_not_selected(self):
+        self.add_run(('FAILED', ['verdict 1']), ('FAILED', ['verdict 2']))
+        assert self.select() == set()

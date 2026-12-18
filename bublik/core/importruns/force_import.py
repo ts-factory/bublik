@@ -93,9 +93,58 @@ class MissingTagExpression(RunCriterion):
         return runs.filter(Exists(untagged_unexpected))
 
 
+# Runs having test iteration results with several expected results of the same
+# result and verdicts
+DUPLICATED_EXPECTED_RESULTS_QUERY = """
+WITH run_links AS (
+    SELECT er.expectation_id, er.testiterationresult_id, r.test_run_id
+    FROM bublik_expectation_results er
+    JOIN bublik_testiterationresult r ON r.id = er.testiterationresult_id
+    WHERE r.test_run_id = ANY(%s)
+),
+expectation_signatures AS (
+    SELECT em.expectation_id,
+           string_agg(m.value, '') FILTER (WHERE m.type = 'result') AS status,
+           array_agg(m.value ORDER BY em.serial)
+               FILTER (WHERE m.type = 'verdict_expected') AS verdicts
+    FROM bublik_expectmeta em
+    JOIN bublik_meta m ON m.id = em.meta_id
+    WHERE em.expectation_id IN (SELECT expectation_id FROM run_links)
+    GROUP BY em.expectation_id
+)
+SELECT DISTINCT l.test_run_id
+FROM run_links l
+JOIN expectation_signatures s ON s.expectation_id = l.expectation_id
+GROUP BY l.testiterationresult_id, l.test_run_id, s.status, s.verdicts
+HAVING count(*) > 1
+"""
+
+
+class DuplicatedExpectedResults(RunCriterion):
+    name = 'duplicated-expected-results'
+    help = (
+        'Runs with a test iteration result having several expected results with '
+        'the same result and verdicts, which are shown as duplicates: until v2.13.0, '
+        'importing a run again kept the expected results of the earlier imports, and '
+        'from v1.10.0 until v2.19.1, an expected result inherited the keys and notes '
+        'of the preceding ones, so that even the first import duplicated them. '
+        'Runs whose expected results of the same result and verdicts are not '
+        'duplicates are selected too, and importing them again does not change their '
+        'expected results.'
+    )
+
+    def filter(self, runs):
+        run_ids = list(runs.values_list('id', flat=True))
+        with connection.cursor() as cursor:
+            cursor.execute(DUPLICATED_EXPECTED_RESULTS_QUERY, [run_ids])
+            duplicated = [run_id for (run_id,) in cursor.fetchall()]
+        return runs.filter(id__in=duplicated)
+
+
 # The criteria runs can be selected by, by their names
 RUN_CRITERIA: dict[str, RunCriterion] = {
-    criterion.name: criterion for criterion in (MissingTagExpression(),)
+    criterion.name: criterion
+    for criterion in (MissingTagExpression(), DuplicatedExpectedResults())
 }
 
 
