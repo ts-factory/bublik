@@ -12,6 +12,7 @@ from bublik.core.importruns.stats import current_stats
 from bublik.data.models import (
     Config,
     ConfigTypes,
+    ExpectMeta,
     GlobalConfigs,
     Measurement,
     MeasurementResult,
@@ -23,6 +24,7 @@ from bublik.data.models import (
     Test,
     TestIteration,
     TestIterationResult,
+    View,
 )
 
 
@@ -90,11 +92,16 @@ def categorize_metas_on_config_change(sender, instance, **kwargs):
 @receiver(post_delete, sender=MetaTest)
 @receiver(post_delete, sender=MetaResult)
 def delete_orphan_meta(sender, instance, **kwargs):
-    if (
-        not MetaTest.objects.filter(meta_id=instance.meta_id).exists()
-        and not MetaResult.objects.filter(meta_id=instance.meta_id).exists()
+    # Categories are left out, as they are made of metas by their rules
+    meta_id = instance.meta_id
+    if not (
+        MetaResult.objects.filter(meta_id=meta_id).exists()
+        or MetaTest.objects.filter(meta_id=meta_id).exists()
+        or ExpectMeta.objects.filter(meta_id=meta_id).exists()
+        or Measurement.objects.filter(metas=meta_id).exists()
+        or View.objects.filter(metas=meta_id).exists()
     ):
-        Meta.objects.filter(id=instance.meta_id).delete()
+        Meta.objects.filter(id=meta_id).delete()
 
 
 CREATED_OBJECTS_STATS_KEYS = {
