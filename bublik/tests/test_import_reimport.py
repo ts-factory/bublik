@@ -8,6 +8,7 @@ from django.utils import timezone
 
 from bublik.core.exceptions import ImportrunsError
 from bublik.core.importruns.source import execution
+from bublik.core.run import objects
 from bublik.core.run.classification import ClassificationService
 from bublik.data import models
 from bublik.tests import classification_data as data
@@ -282,3 +283,39 @@ class ReimportRunCountTest(TestCase):
                 meta__type='count',
             ).values_list('meta__name', 'meta__value'),
         ) == {('other_items', '3')}
+
+
+@data.isolated_caches
+class BlankDuplicatesTest(TestCase):
+    """
+    A run has blank items with the same execution numbers as its other items, as
+    left by the imports of runs imported live.
+    """
+
+    def setUp(self):
+        self.project = models.Project.objects.create(name='proj')
+        self.run_row = data.run(self.project)
+        self.tree = data.TestTree()
+        self.result_row = data.result(self.run_row, data.iteration(self.tree.ping))
+        self.blank_row = data.result(
+            self.run_row,
+            models.TestIteration.objects.create(test=self.tree.ping, hash=''),
+        )
+        self.blank_row.exec_seqno = self.result_row.exec_seqno
+        self.blank_row.save()
+
+    def _exists(self, row):
+        return models.TestIterationResult.objects.filter(id=row.id).exists()
+
+    def test_blank_duplicates_are_removed(self):
+        objects.del_blank_iteration_results(self.run_row.id)
+        assert not self._exists(self.blank_row)
+        assert self._exists(self.result_row)
+
+    def test_blank_duplicates_holding_other_items_are_kept(self):
+        child = data.result(self.run_row, data.iteration(self.tree.reset))
+        child.parent_package = self.blank_row
+        child.save()
+        objects.del_blank_iteration_results(self.run_row.id)
+        assert self._exists(self.blank_row)
+        assert self._exists(child)
