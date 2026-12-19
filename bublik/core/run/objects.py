@@ -182,9 +182,8 @@ def update_or_create_meta_result(m_data, mr_data):
 
 
 def clear_meta_result(m_data, mr_data):
-    meta_serializer = serialize(MetaSerializer, m_data)
-    meta, _ = meta_serializer.get_or_create()
-    MetaResult.objects.filter(meta=meta, **mr_data).delete()
+    meta_head = {f'meta__{k}': v for k, v in m_data.items()}
+    MetaResult.objects.filter(**mr_data, **meta_head).delete()
 
 
 @MeasureTime('adding run log')

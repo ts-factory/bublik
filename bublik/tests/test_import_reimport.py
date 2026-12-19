@@ -240,3 +240,38 @@ class ImportWithoutLogTest(TestCase):
     def test_metadata_of_run_without_results_is_updated(self):
         assert self._import() == (self.run_row, True)
         self.meta_data.handle.assert_called_once_with(self.run_row, True)
+
+
+@data.isolated_caches
+class ReimportRunCountTest(TestCase):
+    """A run is imported again, from a log that no longer has its execution plan."""
+
+    def setUp(self):
+        self.project = models.Project.objects.create(name='proj')
+        self.run_row = data.run(self.project)
+        for name, value in (('expected_items', '5'), ('other_items', '3')):
+            models.MetaResult.objects.create(
+                result=self.run_row,
+                meta=data.meta('count', value, name),
+            )
+        mock.patch.object(execution, 'identify_run', return_value=self.run_row.id).start()
+        for name in ('set_run_import_mode', 'add_tags', 'call_command'):
+            mock.patch.object(execution, name).start()
+        mock.patch.object(ClassificationService, 'apply_rules_after_import').start()
+        self.addCleanup(mock.patch.stopall)
+
+    def test_count_of_plan_is_cleared(self):
+        now = timezone.now()
+        execution.incremental_import(
+            {'iters': []},
+            self.project.id,
+            mock.Mock(run_start=now, run_finish=now),
+            run_completed=True,
+            force=True,
+        )
+        assert set(
+            models.MetaResult.objects.filter(
+                result=self.run_row,
+                meta__type='count',
+            ).values_list('meta__name', 'meta__value'),
+        ) == {('other_items', '3')}
