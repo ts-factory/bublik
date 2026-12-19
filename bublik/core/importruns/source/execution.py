@@ -27,6 +27,7 @@ from bublik.core.run.objects import (
     get_expectation,
     obtained_result_metas,
     replace_meta_results,
+    replace_tags,
     set_run_count,
     set_run_import_mode,
 )
@@ -425,9 +426,17 @@ def incremental_import(run_log, project_id, meta_data, run_completed, force):
     if run_id and run_completed:
         del_unfilled_blank_iteration_results(run)
 
-    tags = run_log.get('tags', [])
-    add_tags(run, tags)
-    logger.info(f'the number of added tags is {len(tags)}')
+    tags = run_log.get('tags') or {}
+    if run_id and tags:
+        # An earlier import of the run may have had a different log, and its tags
+        # must not stay next to the ones of this import
+        replace_tags(run, tags)
+    else:
+        # A log without tags tells nothing about the tags of a run imported before:
+        # they may have come from elsewhere, such as the add_tags command. Some
+        # logs have an empty set of tags in this case
+        add_tags(run, tags)
+    logger.info(f'the number of tags in the log is {len(tags)}')
 
     # Lazy import: a top-level import would pull core.run.classification in
     # during bublik.data.models init, causing a circular import.

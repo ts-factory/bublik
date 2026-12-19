@@ -668,3 +668,56 @@ class ReimportIterationMetasTest(TestCase):
     def test_other_metas_are_kept(self):
         self._import(objective='Ping the peer twice', requirements=())
         assert self._metas('note') == [('Not from the log', 0)]
+
+
+@data.isolated_caches
+class ReimportTagsTest(TestCase):
+    """The tags of a run are imported again, from a log that may have changed."""
+
+    def setUp(self):
+        self.project = models.Project.objects.create(name='proj')
+        self.run_row = data.run(self.project, tags=[('a', '1'), ('b', '2')])
+        mock.patch.object(execution, 'identify_run', return_value=self.run_row.id).start()
+        for name in ('set_run_import_mode', 'clear_run_count', 'call_command'):
+            mock.patch.object(execution, name).start()
+        mock.patch.object(ClassificationService, 'apply_rules_after_import').start()
+        self.addCleanup(mock.patch.stopall)
+        self.meta_data = mock.Mock(run_start=timezone.now(), run_finish=timezone.now())
+
+    def _import(self, run_log):
+        execution.incremental_import(
+            run_log,
+            self.project.id,
+            self.meta_data,
+            run_completed=True,
+            force=True,
+        )
+
+    def _tags(self):
+        return set(
+            models.MetaResult.objects.filter(
+                result=self.run_row,
+                meta__type='tag',
+            ).values_list('meta__name', 'meta__value'),
+        )
+
+    def test_tags_are_replaced(self):
+        self._import({'iters': [], 'tags': {'a': '1', 'c': '3'}})
+        assert self._tags() == {('a', '1'), ('c', '3')}
+
+    def test_unchanged_tags_keep_their_rows(self):
+        rows = set(self.run_row.meta_results.filter(meta__type='tag').values_list('id'))
+        self._import({'iters': [], 'tags': {'b': '2', 'a': '1'}})
+        assert set(self.run_row.meta_results.filter(meta__type='tag').values_list('id')) == rows
+
+    def test_tags_are_kept_if_log_has_none(self):
+        for run_log in ({'iters': []}, {'iters': [], 'tags': {}}):
+            with self.subTest(run_log=run_log):
+                self._import(run_log)
+                assert self._tags() == {('a', '1'), ('b', '2')}
+
+    def test_only_changed_tags_are_replaced(self):
+        kept = self.run_row.meta_results.get(meta__type='tag', meta__name='a').id
+        self._import({'iters': [], 'tags': {'a': '1', 'b': '3'}})
+        assert self._tags() == {('a', '1'), ('b', '3')}
+        assert self.run_row.meta_results.filter(id=kept).exists()

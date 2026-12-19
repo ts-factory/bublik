@@ -205,16 +205,22 @@ def add_run_log(run, source_suffix, logs_base):
     )
 
 
+def tag_metas(tags):
+    """The metas of tags, as (type, name, value, serial) of each."""
+    return [('tag', name, value, 0) for name, value in tags.items()]
+
+
 @MeasureTime('adding tags')
 def add_tags(run, tags):
     if not tags:
         return
 
-    for tag_name, tag_value in tags.items():
-        add_meta_result(
-            m_data={'name': tag_name, 'type': 'tag', 'value': tag_value},
-            mr_data={'result': run},
-        )
+    add_meta_results(run, tag_metas(tags))
+
+
+@MeasureTime('replacing tags')
+def replace_tags(run, tags):
+    replace_meta_results(run, ['tag'], tag_metas(tags))
 
 
 @MeasureTime('adding import ID')
