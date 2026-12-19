@@ -319,3 +319,117 @@ class BlankDuplicatesTest(TestCase):
         objects.del_blank_iteration_results(self.run_row.id)
         assert self._exists(self.blank_row)
         assert self._exists(child)
+
+
+@data.isolated_caches
+class UnfilledBlankItemsTest(TestCase):
+    """
+    A run imported live is imported again from its log, which may not fill in the
+    items that the live import made up for lost events.
+    """
+
+    def setUp(self):
+        self.project = models.Project.objects.create(name='proj')
+        self.run_row = data.run(self.project)
+        self.tree = data.TestTree()
+        self.result_row = data.result(self.run_row, data.iteration(self.tree.ping))
+        self.blank_row = self._blank(self.tree.reset)
+        mock.patch.object(execution, 'identify_run', return_value=self.run_row.id).start()
+        for name in ('set_run_import_mode', 'clear_run_count', 'add_tags', 'call_command'):
+            mock.patch.object(execution, name).start()
+        mock.patch.object(ClassificationService, 'apply_rules_after_import').start()
+        self.handle_iterations = execution.handle_iterations
+        self.handle = mock.patch.object(execution, 'handle_iterations').start()
+        self.addCleanup(mock.patch.stopall)
+
+    def _blank(self, test, parent=None):
+        row = data.result(
+            self.run_row,
+            models.TestIteration.objects.create(test=test, hash=''),
+        )
+        row.tin = -2
+        row.parent_package = parent
+        row.save()
+        return row
+
+    def _import(self, run_completed=True, items=None):
+        now = timezone.now()
+        if items is None:
+            items = [
+                {
+                    'test_id': self.result_row.exec_seqno,
+                    'name': 'ping',
+                    'type': 'test',
+                    'iters': None,
+                },
+            ]
+        execution.incremental_import(
+            {'iters': items},
+            self.project.id,
+            mock.Mock(run_start=now, run_finish=now),
+            run_completed=run_completed,
+            force=True,
+        )
+
+    def _exists(self, row):
+        return models.TestIterationResult.objects.filter(id=row.id).exists()
+
+    def test_unfilled_blank_items_are_removed(self):
+        child = self._blank(self.tree.ping, parent=self.blank_row)
+        self._import()
+        assert not self._exists(self.blank_row)
+        assert not self._exists(child)
+        assert self._exists(self.result_row)
+
+    def test_blank_items_of_unfinished_run_are_kept(self):
+        self._import(run_completed=False)
+        assert self._exists(self.blank_row)
+
+    def _item(self, row, test, tin):
+        timestamp = row.start.timestamp()
+        return {
+            'name': test.name,
+            'type': 'test',
+            'params': {},
+            'hash': test.name,
+            'start_ts_utc': timestamp,
+            'end_ts_utc': timestamp,
+            'tin': tin,
+            'test_id': row.exec_seqno,
+            'objective': f'Run {test.name}',
+            'reqs': [],
+            'obtained': {'result': {'status': 'PASSED', 'verdicts': []}},
+            'plan_id': 1,
+            'err': None,
+            'iters': None,
+        }
+
+    def test_blank_items_filled_in_by_log_are_kept(self):
+        tests = {test.name: test for test in (self.tree.ping, self.tree.reset)}
+        mock.patch.object(
+            execution,
+            'add_test',
+            side_effect=lambda name, _result_type, _parent: tests[name],
+        ).start()
+        mock.patch.object(
+            execution,
+            'get_expectation',
+            return_value=models.Expectation.objects.create(hash='expected'),
+        ).start()
+        self.handle.side_effect = self.handle_iterations
+        self.result_row.tin = 0
+        self.result_row.save()
+        unfilled = self._blank(self.tree.ping)
+        filling = self._item(self.blank_row, self.tree.reset, tin=1)
+        self._import(items=[self._item(self.result_row, self.tree.ping, tin=0), filling])
+        filled = models.TestIterationResult.objects.get(id=self.blank_row.id)
+        assert filled.tin == filling['tin']
+        assert not self._exists(unfilled)
+        assert self._exists(self.result_row)
+
+    def test_blank_items_with_other_children_are_kept(self):
+        self.result_row.parent_package = self.blank_row
+        self.result_row.save()
+        self._import()
+        assert self._exists(self.blank_row)
+        assert self._exists(self.result_row)

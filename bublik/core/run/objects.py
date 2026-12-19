@@ -429,6 +429,27 @@ def del_blank_results(blank_results):
     return len(blank_ids)
 
 
+def del_unfilled_blank_iteration_results(run):
+    """
+    Remove the items that the live import made up for lost events (blank ones)
+    and that the log of the completed run has not filled in, as the run has no
+    such items.
+    """
+    logger = get_task_or_server_logger()
+
+    deleted = del_blank_results(TestIterationResult.objects.filter(test_run=run, tin=-2))
+    if deleted is None:
+        logger.warning(
+            'some blank test iteration results not filled in by the log have children! '
+            'Data may be lost as a result of deletion, deletion is skipped',
+        )
+    elif deleted:
+        logger.info(
+            f'{deleted} blank test iteration results not filled in by the log '
+            'have been deleted',
+        )
+
+
 def del_blank_iteration_results(run_id):
     logger = get_task_or_server_logger()
 

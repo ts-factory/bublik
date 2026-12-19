@@ -24,6 +24,7 @@ from bublik.core.run.objects import (
     add_test,
     clear_run_count,
     del_blank_iteration_results,
+    del_unfilled_blank_iteration_results,
     get_expectation,
     replace_obtained_result,
     set_prologues_counts,
@@ -302,6 +303,9 @@ def incremental_import(run_log, project_id, meta_data, run_completed, force):
         )
     else:
         logger.info('there is no iterations in this run. Skip handling.')
+
+    if run_id and run_completed:
+        del_unfilled_blank_iteration_results(run)
 
     tags = run_log.get('tags', [])
     add_tags(run, tags)
