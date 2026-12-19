@@ -108,7 +108,8 @@ def handle_iteration(  # noqa: PLR0913, PLR0917
 
     obtained = data['obtained']
 
-    plan_id = data['plan_id']
+    # Logs without an execution plan have no plan IDs
+    plan_id = data.get('plan_id')
     if plan_id in tests_nums_prologues and obtained['result']['status'] not in [
         'PASSED',
         'FAKED',

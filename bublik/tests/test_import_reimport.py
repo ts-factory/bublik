@@ -61,25 +61,28 @@ class ReimportIterationTest(TestCase):
         ).start()
         self.addCleanup(mock.patch.stopall)
 
-    def _import(self, status, verdicts=(), err=None, reimport=True):
+    def _import(self, status, verdicts=(), err=None, reimport=True, without=()):
         timestamp = self.result_row.start.timestamp()
+        data = {
+            'name': 'ping',
+            'type': 'test',
+            'params': {},
+            'hash': 'ping',
+            'start_ts_utc': timestamp,
+            'end_ts_utc': timestamp,
+            'tin': 1,
+            'test_id': self.result_row.exec_seqno,
+            'objective': 'Ping the peer',
+            'reqs': [],
+            'obtained': {'result': {'status': status, 'verdicts': list(verdicts)}},
+            'plan_id': 1,
+            'err': err,
+            'iters': None,
+        }
+        for key in without:
+            del data[key]
         execution.handle_iteration(
-            {
-                'name': 'ping',
-                'type': 'test',
-                'params': {},
-                'hash': 'ping',
-                'start_ts_utc': timestamp,
-                'end_ts_utc': timestamp,
-                'tin': 1,
-                'test_id': self.result_row.exec_seqno,
-                'objective': 'Ping the peer',
-                'reqs': [],
-                'obtained': {'result': {'status': status, 'verdicts': list(verdicts)}},
-                'plan_id': 1,
-                'err': err,
-                'iters': None,
-            },
+            data,
             self.run_row,
             self.project.id,
             None,
@@ -109,6 +112,10 @@ class ReimportIterationTest(TestCase):
             ('verdict', 'Timeout'),
             ('err', 'unexpected'),
         }
+
+    def test_item_without_plan_id(self):
+        self._import('PASSED', without=['plan_id'])
+        assert self._obtained() == {('result', 'PASSED')}
 
     def test_reimport_keeps_other_metas(self):
         self._import('PASSED')
