@@ -14,11 +14,7 @@ from bublik.data.models import (
     MeasurementResultList,
     View,
 )
-from bublik.tests.fake_generator import gen_test_iteration_result_simple
-
-
-def entry(value, aggr='single'):
-    return {'aggr': aggr, 'value': value, 'base_units': '', 'multiplier': '1'}
+from bublik.tests.fake_generator import gen_mi_entry, gen_test_iteration_result_simple
 
 
 def result(n, entries):
@@ -39,9 +35,9 @@ class MiLogHandleTest(TestCase):
             'tool': 'mytool',
             'keys': {'foo': 'bar'},
             'results': [
-                result(1, [entry(1), entry(2)]),
-                result(2, [entry(3), entry(4)]),
-                result(3, [entry(5, aggr='max')]),
+                result(1, [gen_mi_entry(1), gen_mi_entry(2)]),
+                result(2, [gen_mi_entry(3), gen_mi_entry(4)]),
+                result(3, [gen_mi_entry(5, aggr='max')]),
             ],
             'views': [
                 {
@@ -129,8 +125,8 @@ class MiLogUndefinedValueTest(TestCase):
             'version': '1',
             'tool': 'mytool',
             'results': [
-                result(1, [entry(1), entry(None), entry(3)]),
-                result(2, [entry(None, aggr='max')]),
+                result(1, [gen_mi_entry(1), gen_mi_entry(None), gen_mi_entry(3)]),
+                result(2, [gen_mi_entry(None, aggr='max')]),
             ],
             'views': [
                 {
@@ -173,7 +169,7 @@ class MiLogFailedMetaTest(TestCase):
             'type': 'measurement',
             'version': '1',
             'tool': 'mytool',
-            'results': [result(1, [entry(1, aggr='max')])],
+            'results': [result(1, [gen_mi_entry(1, aggr='max')])],
             'views': [
                 {
                     'name': 'graph1',

@@ -10,7 +10,7 @@ from bublik.core.datetime_formatting import get_run_tz, to_db_format, utc_ts_to_
 from bublik.core.exceptions import ImportrunsError
 from bublik.core.importruns import ImportMode, identify_run
 from bublik.core.importruns.live.plan_tracking import PlanItem
-from bublik.core.importruns.milog import HandlerArtifacts
+from bublik.core.importruns.milog import HandlerArtifacts, results_with_measurements
 from bublik.core.importruns.stats import collect_import_stats, counted
 from bublik.core.importruns.utils import MeasureTime
 from bublik.core.logging import get_task_or_server_logger
@@ -47,6 +47,17 @@ ITERATION_META_TYPES = (
 
 @MeasureTime('handling iterations')
 def handle_iterations(run_log, run, project_id, tests_nums_prologues, reimport):
+    # Only the results having some may have measurements to remove on a reimport
+    measured_results = results_with_measurements(run) if reimport else set()
+    if measured_results and not any(item.get('measurements') for item in log_items(run_log)):
+        # Such a log tells nothing about the measurements of a run imported before,
+        # as it may have been generated without them
+        logger = get_task_or_server_logger()
+        logger.warning(
+            'the log has no measurements, so the measurements and charts of the run '
+            'saved before are kept',
+        )
+        measured_results = set()
     for iteration_data in run_log['iters']:
         handle_iteration(
             iteration_data,
@@ -58,6 +69,7 @@ def handle_iterations(run_log, run, project_id, tests_nums_prologues, reimport):
             0,
             tests_nums_prologues,
             reimport,
+            measured_results,
         )
 
 
@@ -90,6 +102,21 @@ def handle_iteration_metas(iteration_result, data, prologue_count, reimport):
         add_meta_results(iteration_result, metas)
 
 
+def handle_iteration_measurements(iteration_result, measurements, measured_results):
+    """
+    Save the measurements and charts of an item.
+
+    An earlier import of the run may have had a different log, and its measurements
+    and charts of the item must not stay next to the ones of this import. Only the
+    measured results may have such ones.
+    """
+    handler = HandlerArtifacts(iteration_result)
+    if iteration_result.id in measured_results:
+        handler.replace_mi_artifacts(measurements)
+    elif measurements:
+        handler.handle_mi_artifacts(measurements)
+
+
 @counted('iter_obj')
 def handle_iteration(  # noqa: PLR0913, PLR0917
     data,
@@ -101,6 +128,7 @@ def handle_iteration(  # noqa: PLR0913, PLR0917
     parent_depth,
     tests_nums_prologues,
     reimport,
+    measured_results,
 ):
     if not data['name'] and data['type'] == 'session':
         data['name'] = 'session'
@@ -200,9 +228,11 @@ def handle_iteration(  # noqa: PLR0913, PLR0917
     else:
         iteration_result.expectations.add(*expectations)
 
-    measurements = data.get('measurements')
-    if measurements:
-        HandlerArtifacts(iteration_result).handle_mi_artifacts(measurements)
+    handle_iteration_measurements(
+        iteration_result,
+        data.get('measurements') or [],
+        measured_results,
+    )
 
     if not data['iters']:
         return
@@ -217,6 +247,7 @@ def handle_iteration(  # noqa: PLR0913, PLR0917
             parent_depth + 1,
             tests_nums_prologues,
             reimport,
+            measured_results,
         )
 
 
@@ -383,6 +414,10 @@ def incremental_import(run_log, project_id, meta_data, run_completed, force):
         logger.info(
             'the number of created measurement result objects is '
             f'{stats.counts["created_meas_res_obj"]}',
+        )
+        logger.info(
+            'the number of deleted measurement result and chart view objects is '
+            f'{stats.counts["deleted_meas_res_obj"]}',
         )
     else:
         logger.info('there is no iterations in this run. Skip handling.')

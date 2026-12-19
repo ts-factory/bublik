@@ -91,6 +91,7 @@ class ReimportIterationTest(TestCase):
             0,
             {},
             reimport,
+            set(),
         )
 
     def _obtained(self):

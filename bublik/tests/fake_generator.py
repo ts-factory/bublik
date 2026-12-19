@@ -42,3 +42,7 @@ def gen_test_iteration_result_simple(date):
     date = timezone.make_aware(parser_type_date(date))
     project, _ = Project.objects.get_or_create(name='test')
     return TestIterationResult.objects.create(start=date, finish=date, project=project)
+
+
+def gen_mi_entry(value, aggr='single'):
+    return {'aggr': aggr, 'value': value, 'base_units': '', 'multiplier': '1'}
