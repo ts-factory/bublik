@@ -9,7 +9,7 @@ from django.db import transaction
 from bublik.core.datetime_formatting import get_run_tz, to_db_format, utc_ts_to_dt
 from bublik.core.importruns import ImportMode, identify_run
 from bublik.core.importruns.live.plan_tracking import PlanItem
-from bublik.core.importruns.milog import HandlerArtifacts
+from bublik.core.importruns.milog import HandlerArtifacts, reuse_found_measurements
 from bublik.core.importruns.stats import collect_import_stats, counted
 from bublik.core.importruns.utils import MeasureTime
 from bublik.core.logging import get_task_or_server_logger
@@ -263,7 +263,7 @@ def incremental_import(run_log, project_id, meta_data, run_completed, force):
         clear_run_count(run, 'expected_items')
 
     if run_log.get('iters') is not None:
-        with collect_import_stats() as stats:
+        with collect_import_stats() as stats, reuse_found_measurements():
             handle_iterations(
                 run_log,
                 run,
