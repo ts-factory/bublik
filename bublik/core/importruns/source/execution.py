@@ -25,6 +25,7 @@ from bublik.core.run.objects import (
     clear_run_count,
     del_blank_iteration_results,
     del_unfilled_blank_iteration_results,
+    get_blank_iteration_results,
     get_expectation,
     replace_obtained_result,
     set_prologues_counts,
@@ -207,6 +208,72 @@ def handle_iteration(  # noqa: PLR0913, PLR0917
         )
 
 
+def log_items(run_log):
+    """Go through all the items of a log, including the nested ones."""
+    items = list(run_log.get('iters') or [])
+    while items:
+        item = items.pop()
+        yield item
+        items.extend(item.get('iters') or [])
+
+
+def check_log_is_of_run(run, run_log):
+    """
+    Make sure that the log imported again into a run is the log of that run.
+
+    The log of a run may differ from the one imported before, but it still holds
+    every item of the run that has been imported, with the same execution number,
+    test and parameters. Otherwise it must not replace the data of the run: it is
+    the log of another run, or the live import numbered the items differently
+    because of lost events. The parameters are compared by the iteration hash, if
+    both the log and the run have it. Runs of the same iterations in the same
+    order are not told apart this way. The items that the live import made up for
+    lost events (blank ones) are not checked: the log fills them in, and the ones
+    that it does not are removed once the run is completed.
+    """
+    # Only sessions may have no name, they are imported as 'session'
+    in_log = {
+        int(item['test_id']): (item['name'] or 'session', item.get('hash'))
+        for item in log_items(run_log)
+    }
+
+    imported = (
+        TestIterationResult.objects.filter(test_run=run)
+        .exclude(id__in=get_blank_iteration_results(run).values('id'))
+        .values_list('exec_seqno', 'iteration__test__name', 'iteration__hash')
+        .order_by('exec_seqno')
+    )
+    differing = []
+    for exec_seqno, name, iteration_hash in imported:
+        log_name, log_hash = in_log.get(exec_seqno, (None, None))
+        if log_name is None:
+            difference = 'missing'
+        elif log_name != (name or 'session'):
+            difference = f'{log_name} in the log'
+        # Sessions and packages have no hash, and neither may tests of some logs
+        elif log_hash and iteration_hash and log_hash != iteration_hash:
+            difference = 'other parameters in the log'
+        else:
+            continue
+        differing.append(f'{exec_seqno} ({name}): {difference}')
+    if differing:
+        msg = (
+            'the log does not hold the items of the run imported before, so the run '
+            'is left as it is: either it is not the log of this run, or the items '
+            'were numbered differently because of events lost during the live import'
+        )
+        shown = 10
+        raise ImportrunsError(
+            message=msg,
+            debug_details=[
+                f'Run ID: {run.id}',
+                f'Items missing or different in the log ({len(differing)}): '
+                + '; '.join(differing[:shown])
+                + ('; ...' if len(differing) > shown else ''),
+            ],
+        )
+
+
 @MeasureTime('incremental import')
 @transaction.atomic
 def incremental_import(run_log, project_id, meta_data, run_completed, force):
@@ -235,6 +302,10 @@ def incremental_import(run_log, project_id, meta_data, run_completed, force):
                 'results is left as it is'
             )
             raise ImportrunsError(message=msg, debug_details=[f'Run ID: {run.id}'])
+        # The log replaces what came from the log imported before, so it must not
+        # be the log of another run, with the same key metas
+        if run_log:
+            check_log_is_of_run(run, run_log)
         if run_completed:
             run.start = run_start
             run.finish = run_finish

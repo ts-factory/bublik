@@ -415,7 +415,7 @@ class UnfilledBlankItemsTest(TestCase):
             'name': test.name,
             'type': 'test',
             'params': {},
-            'hash': test.name,
+            'hash': row.iteration.hash or test.name,
             'start_ts_utc': timestamp,
             'end_ts_utc': timestamp,
             'tin': tin,
@@ -457,3 +457,118 @@ class UnfilledBlankItemsTest(TestCase):
         self._import()
         assert self._exists(self.blank_row)
         assert self._exists(self.result_row)
+
+
+@data.isolated_caches
+class LogOfAnotherRunTest(TestCase):
+    """A run is imported again, with a log that may be the log of another run."""
+
+    def setUp(self):
+        self.project = models.Project.objects.create(name='proj')
+        self.run_row = data.run(self.project)
+        self.tree = data.TestTree()
+        self.result_row = data.result(self.run_row, data.iteration(self.tree.ping))
+        mock.patch.object(execution, 'identify_run', return_value=self.run_row.id).start()
+        for name in ('set_run_import_mode', 'clear_run_count', 'add_tags', 'call_command'):
+            mock.patch.object(execution, name).start()
+        mock.patch.object(ClassificationService, 'apply_rules_after_import').start()
+        self.handle_iterations = mock.patch.object(execution, 'handle_iterations').start()
+        self.addCleanup(mock.patch.stopall)
+        self.meta_data = mock.Mock(run_start=timezone.now(), run_finish=timezone.now())
+
+    @staticmethod
+    def _item(exec_seqno, name, iters=None, iteration_hash=''):
+        return {
+            'test_id': exec_seqno,
+            'name': name,
+            'type': 'test',
+            'hash': iteration_hash,
+            'iters': iters,
+        }
+
+    def _import(self, *items):
+        return execution.incremental_import(
+            {'iters': list(items)},
+            self.project.id,
+            self.meta_data,
+            run_completed=True,
+            force=True,
+        )
+
+    def _assert_left_as_it_is(self, *items, difference):
+        start = self.run_row.start
+        with self.assertRaisesMessage(ImportrunsError, 'not the log of this run') as cm:
+            self._import(*items)
+        assert cm.exception.debug_details[-1].endswith(difference)
+        self.meta_data.handle.assert_not_called()
+        self.handle_iterations.assert_not_called()
+        self.run_row.refresh_from_db()
+        assert self.run_row.start == start
+
+    def test_log_of_run_is_imported(self):
+        seqno = self.result_row.exec_seqno
+        assert self._import(self._item(seqno, 'ping')) == (self.run_row, True)
+        self.handle_iterations.assert_called_once()
+
+    def test_item_may_be_nested(self):
+        seqno = self.result_row.exec_seqno
+        session = self._item(seqno - 1, '', [self._item(seqno, 'ping')])
+        session['type'] = 'session'
+        assert self._import(session) == (self.run_row, True)
+
+    def test_log_may_have_more_items(self):
+        seqno = self.result_row.exec_seqno
+        assert self._import(self._item(seqno, 'ping'), self._item(seqno + 1, 'reset'))[1]
+
+    def test_log_without_item_of_run(self):
+        self._assert_left_as_it_is(
+            self._item(self.result_row.exec_seqno + 1, 'ping'),
+            difference='(ping): missing',
+        )
+
+    def test_log_with_another_test_in_place_of_item(self):
+        self._assert_left_as_it_is(
+            self._item(self.result_row.exec_seqno, 'reset'),
+            difference='(ping): reset in the log',
+        )
+
+    def test_log_with_same_iteration_in_place_of_item(self):
+        seqno, iteration_hash = self.result_row.exec_seqno, self.result_row.iteration.hash
+        assert self._import(self._item(seqno, 'ping', iteration_hash=iteration_hash))[1]
+
+    def test_log_with_other_params_in_place_of_item(self):
+        self._assert_left_as_it_is(
+            self._item(self.result_row.exec_seqno, 'ping', iteration_hash='other'),
+            difference='(ping): other parameters in the log',
+        )
+
+    def test_item_of_run_without_execution_number(self):
+        seqno = self.result_row.exec_seqno
+        self.result_row.exec_seqno = None
+        self.result_row.save()
+        self._assert_left_as_it_is(self._item(seqno, 'ping'), difference='(ping): missing')
+
+    def test_item_imported_without_hash(self):
+        for iteration_hash in ('', None):
+            with self.subTest(iteration_hash=iteration_hash):
+                self.result_row.iteration.hash = iteration_hash
+                self.result_row.iteration.save()
+                seqno = self.result_row.exec_seqno
+                assert self._import(self._item(seqno, 'ping', iteration_hash='other'))[1]
+
+    def test_blank_items_are_not_checked(self):
+        # Tests and packages that the live import made up for lost events, now and
+        # at first
+        for tin in (objects.BLANK_ITEM_TIN, -1):
+            for test in (self.tree.reset, self.tree.net):
+                blank = data.result(
+                    self.run_row,
+                    models.TestIteration.objects.create(test=test, hash=''),
+                    status=objects.LOST_RESULT,
+                )
+                blank.tin = tin
+                blank.save()
+        assert self._import(self._item(self.result_row.exec_seqno, 'ping'))[1]
+
+    def test_execution_number_may_be_string(self):
+        assert self._import(self._item(str(self.result_row.exec_seqno), 'ping'))[1]
