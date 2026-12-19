@@ -312,7 +312,7 @@ class LiveLogContext:
         set_run_status(self.run, status_key)
 
         # To avoid cyclic dependency between run.actions and this module
-        from bublik.core.run.actions import prepare_cache_for_completed_run
+        from bublik.core.run.actions import prepare_cache_for_completed_run  # noqa: PLC0415
 
         # Lazy import, as in the regular import: a top-level one would pull
         # core.run.classification in during bublik.data.models init.
