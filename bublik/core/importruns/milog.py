@@ -315,10 +315,6 @@ class HandlerArtifacts:
             mr_data={'result': self.test_iter_result},
         )
 
-    def handle_artifacts(self, artifacts):
-        for artifact in artifacts:
-            self.handle_artifact(artifact)
-
     def handle_views(self, views):
         logger = get_task_or_server_logger()
         try:

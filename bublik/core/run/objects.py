@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2016-2023 OKTET Labs Ltd. All rights reserved.
 
-from collections import Counter
-
 from django.core.exceptions import MultipleObjectsReturned, ObjectDoesNotExist
 from django.db.models import Count, Exists, OuterRef, Q
 
@@ -176,7 +174,8 @@ def add_meta_result(m_data, mr_data):
     meta, created = meta_serializer.get_or_create()
     if created:
         categorize_meta(meta)
-    MetaResult.objects.get_or_create(meta=meta, **mr_data)
+    meta_result, _ = MetaResult.objects.get_or_create(meta=meta, **mr_data)
+    return meta_result
 
 
 def update_or_create_meta_result(m_data, mr_data):
@@ -234,13 +233,6 @@ def set_run_count(run, count_name, count_value):
     )
 
 
-def set_prologues_counts(iteration, count_name, count_value):
-    update_or_create_meta_result(
-        m_data={'name': count_name, 'type': 'count', 'value': str(count_value)},
-        mr_data={'result': iteration},
-    )
-
-
 @MeasureTime('clearing run count')
 def clear_run_count(run, count_name):
     clear_meta_result(m_data={'name': count_name, 'type': 'count'}, mr_data={'result': run})
@@ -294,63 +286,69 @@ def set_run_status(run, status_key):
         logger.error('cannot set run status because RUN_STATUS_META is not set')
 
 
-def add_objective(iteration_result, objective):
-    add_meta_result(
-        m_data={'type': 'objective', 'value': objective},
-        mr_data={'result': iteration_result},
-    )
+def obtained_result_metas(result, verdicts=None, err=None):
+    """The metas of an obtained result, as (type, name, value, serial) of each."""
+    metas = [
+        ('verdict', None, verdict, serial) for serial, verdict in enumerate(verdicts or [])
+    ]
+    if result is not None:
+        metas.append(('result', None, result, 0))
+    if err:
+        metas.append(('err', None, err, 0))
+    return metas
 
 
-def add_requirements(iteration_result, requirements):
-    for requirement in requirements:
+def add_meta_results(result, metas):
+    """Add the given metas to a result, each given as (type, name, value, serial)."""
+    return [
         add_meta_result(
-            m_data={'type': 'requirement', 'value': requirement},
-            mr_data={'result': iteration_result},
+            m_data={'name': name, 'type': meta_type, 'value': value},
+            mr_data={'result': result, 'serial': serial},
         )
+        for meta_type, name, value, serial in metas
+    ]
 
 
 def add_obtained_result(iteration_result, result, verdicts=None, err=None):
-    if verdicts is not None:
-        for serial, verdict in enumerate(verdicts):
-            add_meta_result(
-                m_data={'type': 'verdict', 'value': verdict},
-                mr_data={'result': iteration_result, 'serial': serial},
-            )
-
-    if result is not None:
-        add_meta_result(
-            m_data={'type': 'result', 'value': result},
-            mr_data={'result': iteration_result},
-        )
-
-    if err:
-        add_meta_result(
-            m_data={'type': 'err', 'value': err},
-            mr_data={'result': iteration_result},
-        )
+    add_meta_results(iteration_result, obtained_result_metas(result, verdicts, err))
 
 
-def replace_obtained_result(iteration_result, result, verdicts=None, err=None):
+def replace_meta_results(result, meta_types, metas):
     """
-    Make the obtained result, verdicts and error of an iteration result the
-    given ones. They are left as they are if they are already the given ones,
-    as most items of a run imported again have not changed since.
+    Make the metas of the given types of a result the given ones, each given as
+    (type, name, value, serial). Only the ones that differ are added or removed,
+    as most results of a run imported again have not changed since.
     """
-    obtained = [('verdict', verdict, serial) for serial, verdict in enumerate(verdicts or [])]
-    if result is not None:
-        obtained.append(('result', result, 0))
-    if err:
-        obtained.append(('err', err, 0))
+    metas = list(dict.fromkeys(metas))
+    current = {}
+    stale = []
+    for meta_result_id, *meta in MetaResult.objects.filter(
+        result=result,
+        meta__type__in=meta_types,
+    ).values_list('id', 'meta__type', 'meta__name', 'meta__value', 'serial'):
+        if tuple(meta) in current:
+            stale.append(meta_result_id)
+        else:
+            current[tuple(meta)] = meta_result_id
 
-    current = MetaResult.objects.filter(
-        result=iteration_result,
-        meta__type__in=['result', 'verdict', 'err'],
+    added = {
+        meta_result.id
+        for meta_result in add_meta_results(
+            result,
+            [meta for meta in metas if meta not in current],
+        )
+    }
+    # Removed once the new ones are added, so that a meta they still use is not
+    # deleted as unused in between. A new one may still be found among them if
+    # its data is stored in another form.
+    wanted = set(metas)
+    stale.extend(
+        meta_result_id
+        for meta, meta_result_id in current.items()
+        if meta not in wanted and meta_result_id not in added
     )
-    if Counter(current.values_list('meta__type', 'meta__value', 'serial')) == Counter(obtained):
-        return
-
-    current.delete()
-    add_obtained_result(iteration_result, result, verdicts, err)
+    if stale:
+        MetaResult.objects.filter(id__in=stale).delete()
 
 
 def get_expectation(

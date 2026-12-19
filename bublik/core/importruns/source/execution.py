@@ -17,9 +17,7 @@ from bublik.core.logging import get_task_or_server_logger
 from bublik.core.run.objects import (
     add_iteration,
     add_iteration_result,
-    add_objective,
-    add_obtained_result,
-    add_requirements,
+    add_meta_results,
     add_tags,
     add_test,
     clear_run_count,
@@ -27,12 +25,24 @@ from bublik.core.run.objects import (
     del_unfilled_blank_iteration_results,
     get_blank_iteration_results,
     get_expectation,
-    replace_obtained_result,
-    set_prologues_counts,
+    obtained_result_metas,
+    replace_meta_results,
     set_run_count,
     set_run_import_mode,
 )
 from bublik.data.models import TestIterationResult
+
+
+# The types of the metas of an item that come from its log
+ITERATION_META_TYPES = (
+    'objective',
+    'requirement',
+    'artifact',
+    'count',
+    'result',
+    'verdict',
+    'err',
+)
 
 
 @MeasureTime('handling iterations')
@@ -49,6 +59,35 @@ def handle_iterations(run_log, run, project_id, tests_nums_prologues, reimport):
             tests_nums_prologues,
             reimport,
         )
+
+
+def handle_iteration_metas(iteration_result, data, prologue_count, reimport):
+    """
+    Save the objective, requirements, artifacts, prologue count and obtained
+    result of an item.
+
+    An earlier import of the run may have had a different log, and its metas of
+    the item must not stay next to the ones of this import.
+    """
+    obtained_result = data['obtained']['result']
+    artifacts = obtained_result.get('artifacts') or []
+    metas = [
+        ('objective', None, data['objective'], 0),
+        *(('requirement', None, requirement, 0) for requirement in data['reqs']),
+        *(('artifact', None, artifact, 0) for artifact in artifacts),
+        *obtained_result_metas(
+            obtained_result['status'],
+            obtained_result.get('verdicts'),
+            data['err'],
+        ),
+    ]
+    if prologue_count is not None:
+        metas.append(('count', 'expected_items_prologue', str(prologue_count), 0))
+
+    if reimport:
+        replace_meta_results(iteration_result, ITERATION_META_TYPES, metas)
+    else:
+        add_meta_results(iteration_result, metas)
 
 
 @counted('iter_obj')
@@ -98,41 +137,18 @@ def handle_iteration(  # noqa: PLR0913, PLR0917
         data['test_id'],
     )
 
-    add_objective(
-        iteration_result,
-        data['objective'],
-    )
-
-    add_requirements(
-        iteration_result,
-        data['reqs'],
-    )
-
     obtained = data['obtained']
+    obtained_result = obtained['result']
 
     # Logs without an execution plan have no plan IDs
     plan_id = data.get('plan_id')
-    if plan_id in tests_nums_prologues and obtained['result']['status'] not in [
-        'PASSED',
-        'FAKED',
-    ]:
-        set_prologues_counts(
-            iteration_result,
-            'expected_items_prologue',
-            tests_nums_prologues[plan_id],
-        )
-
-    obtained_result = obtained['result']
-
-    # An earlier import of the run may have had a different log, and its
-    # result, verdicts and error must not stay next to the ones of this import.
-    add_or_replace = replace_obtained_result if reimport else add_obtained_result
-    add_or_replace(
-        iteration_result,
-        obtained_result['status'],
-        obtained_result.get('verdicts'),
-        data['err'],
+    prologue_count = (
+        tests_nums_prologues[plan_id]
+        if plan_id in tests_nums_prologues
+        and obtained_result['status'] not in ['PASSED', 'FAKED']
+        else None
     )
+    handle_iteration_metas(iteration_result, data, prologue_count, reimport)
 
     expectations = []
     expected = data.get('expected')
@@ -183,10 +199,6 @@ def handle_iteration(  # noqa: PLR0913, PLR0917
         iteration_result.expectations.set(expectations)
     else:
         iteration_result.expectations.add(*expectations)
-
-    artifacts = obtained['result'].get('artifacts')
-    if artifacts:
-        HandlerArtifacts(iteration_result).handle_artifacts(artifacts)
 
     measurements = data.get('measurements')
     if measurements:

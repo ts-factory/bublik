@@ -43,8 +43,7 @@ class ReimportIterationTest(TestCase):
         # The expectation of the item in the log being imported
         self.expectation = models.Expectation.objects.create(hash='expected')
 
-        for name in ('add_test', 'add_objective', 'add_requirements'):
-            mock.patch.object(execution, name).start()
+        mock.patch.object(execution, 'add_test').start()
         mock.patch.object(
             execution,
             'get_expectation',
@@ -153,8 +152,8 @@ class ReimportIterationTest(TestCase):
         assert list(self.result_row.expectations.all()) == [self.expectation]
 
     def test_first_import_only_adds(self):
-        replace = mock.patch.object(execution, 'replace_obtained_result').start()
-        add = mock.patch.object(execution, 'add_obtained_result').start()
+        replace = mock.patch.object(execution, 'replace_meta_results').start()
+        add = mock.patch.object(execution, 'add_meta_results').start()
         self._import('PASSED', reimport=False)
         replace.assert_not_called()
         add.assert_called_once()
@@ -572,3 +571,99 @@ class LogOfAnotherRunTest(TestCase):
 
     def test_execution_number_may_be_string(self):
         assert self._import(self._item(str(self.result_row.exec_seqno), 'ping'))[1]
+
+
+@data.isolated_caches
+class ReimportIterationMetasTest(TestCase):
+    """
+    The objective, requirements, artifacts, prologue count and obtained result of
+    an item are imported again, from a log that may have changed.
+    """
+
+    def setUp(self):
+        self.project = models.Project.objects.create(name='proj')
+        self.run_row = data.run(self.project)
+        self.result_row = data.result(
+            self.run_row,
+            data.iteration(data.TestTree().ping),
+            verdicts=['V1', 'V2'],
+        )
+        for meta in (
+            data.meta('objective', 'Ping the peer'),
+            data.meta('requirement', 'R1'),
+            data.meta('requirement', 'R2'),
+            data.meta('artifact', 'Peer is up'),
+            data.meta('count', '3', 'expected_items_prologue'),
+            data.meta('note', 'Not from the log'),
+        ):
+            models.MetaResult.objects.create(result=self.result_row, meta=meta)
+
+    def _import(
+        self,
+        objective='Ping the peer',
+        requirements=('R1', 'R2'),
+        artifacts=('Peer is up',),
+        prologue_count=3,
+        verdicts=('V1', 'V2'),
+    ):
+        execution.handle_iteration_metas(
+            self.result_row,
+            {
+                'objective': objective,
+                'reqs': list(requirements),
+                'obtained': {
+                    'result': {
+                        'status': 'FAILED',
+                        'verdicts': list(verdicts),
+                        'artifacts': list(artifacts),
+                    },
+                },
+                'err': 'unexpected',
+            },
+            prologue_count,
+            reimport=True,
+        )
+
+    def _rows(self, meta_type=None):
+        rows = models.MetaResult.objects.filter(result=self.result_row)
+        if meta_type:
+            rows = rows.filter(meta__type=meta_type)
+        return rows
+
+    def _metas(self, meta_type):
+        return sorted(self._rows(meta_type).values_list('meta__value', 'serial'))
+
+    def test_unchanged_item_keeps_its_rows(self):
+        rows = set(self._rows().values_list('id', flat=True))
+        self._import(requirements=('R2', 'R1'))
+        assert set(self._rows().values_list('id', flat=True)) == rows
+
+    def test_objective_is_replaced(self):
+        self._import(objective='Ping the peer twice')
+        assert self._metas('objective') == [('Ping the peer twice', 0)]
+
+    def test_only_changed_requirements_are_replaced(self):
+        kept = self._rows('requirement').get(meta__value='R2').id
+        self._import(requirements=('R2', 'R3'))
+        assert self._metas('requirement') == [('R2', 0), ('R3', 0)]
+        assert self._rows('requirement').filter(id=kept).exists()
+
+    def test_artifacts_not_in_log_are_removed(self):
+        self._import(artifacts=())
+        assert self._metas('artifact') == []
+
+    def test_prologue_count_is_replaced(self):
+        self._import(prologue_count=5)
+        assert self._metas('count') == [('5', 0)]
+
+    def test_prologue_count_not_in_log_is_removed(self):
+        self._import(prologue_count=None)
+        assert self._metas('count') == []
+
+    def test_verdicts_are_replaced_in_order(self):
+        self._import(verdicts=('V2', 'V1'))
+        assert self._metas('verdict') == [('V1', 1), ('V2', 0)]
+
+    def test_other_metas_are_kept(self):
+        self._import(objective='Ping the peer twice', requirements=())
+        assert self._metas('note') == [('Not from the log', 0)]
