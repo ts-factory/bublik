@@ -347,7 +347,7 @@ class UnfilledBlankItemsTest(TestCase):
             self.run_row,
             models.TestIteration.objects.create(test=test, hash=''),
         )
-        row.tin = -2
+        row.tin = objects.BLANK_ITEM_TIN
         row.parent_package = parent
         row.save()
         return row

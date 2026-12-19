@@ -18,6 +18,7 @@ from bublik.core.importruns.milog import HandlerArtifacts
 from bublik.core.logging import get_task_or_server_logger
 from bublik.core.run.metadata import MetaData
 from bublik.core.run.objects import (
+    BLANK_ITEM_TIN,
     add_expected_result,
     add_iteration,
     add_iteration_result,
@@ -351,7 +352,7 @@ class LiveLogContext:
                 iteration=test_iteration,
                 run=self.run,
                 parent_package=parent_result,
-                tin=-2,
+                tin=BLANK_ITEM_TIN,
                 exec_seqno=self.current_seqno,
             )
             self.push_stack_item(

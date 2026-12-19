@@ -32,6 +32,11 @@ from bublik.data.serializers import (
 )
 
 
+# The test iteration number of the items that the live import makes up for lost
+# events (blank ones)
+BLANK_ITEM_TIN = -2
+
+
 def add_test(test_name, result_type, parent_test):
     test, _ = Test.objects.get_or_create(
         name=test_name,
@@ -437,7 +442,9 @@ def del_unfilled_blank_iteration_results(run):
     """
     logger = get_task_or_server_logger()
 
-    deleted = del_blank_results(TestIterationResult.objects.filter(test_run=run, tin=-2))
+    deleted = del_blank_results(
+        TestIterationResult.objects.filter(test_run=run, tin=BLANK_ITEM_TIN),
+    )
     if deleted is None:
         logger.warning(
             'some blank test iteration results not filled in by the log have children! '
