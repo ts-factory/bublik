@@ -230,8 +230,10 @@ def import_run(  # noqa: C901
             # Load meta_data.json
             meta_data = MetaData.load(meta_data_path, project)
         else:
+            # The run is identified by its metadata, so metadata generated instead
+            # might not match the run imported before, and must not replace its data
             files_saved = False
-            if project is not None:
+            if project is not None and not force:
                 # Save to process dir available files for generating metadata
                 files_to_try = ConfigServices.getattr_from_global(
                     GlobalConfigs.PER_CONF.name,
@@ -254,6 +256,13 @@ def import_run(  # noqa: C901
                 msg = (
                     'no run data found at the run source URL: there are no run logs '
                     'and no metadata'
+                )
+                raise ImportrunsError(message=msg)
+
+            if force:
+                msg = (
+                    'meta_data.json not found, and metadata is not generated on '
+                    'a force import, so the run is not imported'
                 )
                 raise ImportrunsError(message=msg)
 

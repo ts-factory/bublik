@@ -247,7 +247,7 @@ class ImportWithoutLogTest(TestCase):
 
     def test_metadata_of_run_without_results_is_updated(self):
         assert self._import() == (self.run_row, True)
-        self.meta_data.handle.assert_called_once_with(self.run_row, True)
+        self.meta_data.handle.assert_called_once_with(self.run_row, True, run_existed=True)
 
 
 @data.isolated_caches

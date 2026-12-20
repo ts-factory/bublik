@@ -59,7 +59,14 @@ class ImportWithoutMetadataTest(SimpleTestCase):
         ).start()
         self.addCleanup(mock.patch.stopall)
 
-    def _import(self, available, missing_status=404, failing=(), project_name='proj'):
+    def _import(
+        self,
+        available,
+        missing_status=404,
+        failing=(),
+        project_name='proj',
+        force=False,
+    ):
         with mock.patch.object(
             url.requests,
             'get',
@@ -71,16 +78,16 @@ class ImportWithoutMetadataTest(SimpleTestCase):
                 task_id='task',
                 run_source_url='https://logs.example/run/',
                 project_name=project_name,
-                force=True,
+                force=force,
             )
 
     def test_nothing_at_the_url_is_reported(self):
-        for project_name in ('proj', None):
-            with self.subTest(project_name=project_name), self.assertRaisesMessage(
+        for kwargs in ({}, {'project_name': None}, {'force': True}):
+            with self.subTest(**kwargs), self.assertRaisesMessage(
                 ImportrunsError,
                 'no run data found',
             ):
-                self._import(available=(), project_name=project_name)
+                self._import(available=(), **kwargs)
         self.generate.assert_not_called()
 
     def test_project_is_needed_to_generate_metadata(self):
@@ -110,6 +117,11 @@ class ImportWithoutMetadataTest(SimpleTestCase):
     def test_metadata_is_not_generated_if_the_server_fails_to_give_its_files(self):
         with self.assertRaisesMessage(URLFetchError, '500'):
             self._import(available=('bublik.json',), failing=('trc-brief.html',))
+        self.generate.assert_not_called()
+
+    def test_metadata_is_not_generated_on_force_import(self):
+        with self.assertRaisesMessage(ImportrunsError, 'not generated on a force import'):
+            self._import(available=('bublik.json',), force=True)
         self.generate.assert_not_called()
 
 

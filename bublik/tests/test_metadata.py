@@ -72,6 +72,10 @@ class GenerateMetaDataTest(SimpleTestCase):
         with self.assertRaisesMessage(ImportrunsError, 'failed to generate metadata'):
             metadata.MetaData.generate(self.process_dir, models.Project(id=1, name='proj'))
 
+    def test_generated_metadata_is_marked(self):
+        project = models.Project(id=1, name='proj')
+        assert metadata.MetaData.generate(self.process_dir, project).generated
+
 
 @data.isolated_caches
 class ForceUpdateMetasTest(TestCase):
@@ -103,3 +107,44 @@ class ForceUpdateMetasTest(TestCase):
         labels = self.run_row.meta_results.filter(meta__type='label')
         assert list(labels.values_list('meta__name', flat=True)) == ['RUN_STATUS']
         assert RunService.get_run_comment(self.run_row.id) == 'Left by a user'
+
+
+@data.isolated_caches
+class GeneratedMetadataTest(TestCase):
+    """
+    The metadata of a run is generated, as its logs have no meta_data.json, on an
+    import of a run that may already be imported.
+    """
+
+    def setUp(self):
+        self.project = models.Project.objects.create(name='proj')
+        per_conf = {'RUN_STATUS_META': 'RUN_STATUS', 'RUN_KEY_METAS': []}
+        mock.patch.object(
+            ConfigServices,
+            'getattr_from_global',
+            side_effect=lambda _config_name, data_key, _project_id: per_conf.get(data_key),
+        ).start()
+        self.addCleanup(mock.patch.stopall)
+
+        metas = [{'name': 'RUN_STATUS', 'type': 'label', 'value': 'ERROR'}]
+        self.meta_data = metadata.MetaData({'version': 1, 'metas': metas}, self.project)
+        self.meta_data.generated = True
+
+    def _statuses(self, run_row):
+        labels = run_row.meta_results.filter(meta__type='label')
+        return list(labels.values_list('meta__value', flat=True))
+
+    def test_metadata_of_existing_run_is_kept(self):
+        run_row = data.run(self.project)
+        models.MetaResult.objects.create(
+            result=run_row,
+            meta=data.meta('label', 'DONE', 'RUN_STATUS'),
+        )
+        with self.assertRaisesMessage(ImportrunsError, 'meta_data.json not found'):
+            self.meta_data.handle(run_row, force_update=True, run_existed=True)
+        assert self._statuses(run_row) == ['DONE']
+
+    def test_metadata_of_new_run_is_added(self):
+        run_row = data.run(self.project)
+        self.meta_data.handle(run_row, force_update=True, run_existed=False)
+        assert self._statuses(run_row) == ['ERROR']

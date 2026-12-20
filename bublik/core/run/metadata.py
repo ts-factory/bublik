@@ -52,6 +52,8 @@ class MetaData:
         self.status_meta = None
         self.metas = []
         self.key_metas = []
+        # Generated in place of a missing meta_data.json
+        self.generated = False
 
         # Allow JSON input both as a string and as a dictionary
         if isinstance(meta_data_json, str):
@@ -80,13 +82,16 @@ class MetaData:
             )
             logger.info(f'running command: {cmd}')
             subprocess.run(cmd, stdout=subprocess.PIPE, check=True)
-            return MetaData.load(os.path.join(process_dir, 'meta_data.json'), project)
+            meta_data = MetaData.load(os.path.join(process_dir, 'meta_data.json'), project)
 
         except (subprocess.CalledProcessError, FileNotFoundError) as e:
             msg = 'failed to generate metadata using per-project generate_metadata.py'
             raise ImportrunsError(
                 msg,
             ) from e
+
+        meta_data.generated = True
+        return meta_data
 
     def __check_metadata(self, meta_data):
         logger = get_task_or_server_logger()
@@ -366,7 +371,16 @@ class MetaData:
                 )
 
     @MeasureTime('processing meta data')
-    def handle(self, run, force_update=False):
+    def handle(self, run, force_update=False, run_existed=False):
+        # Metadata generated in place of a missing meta_data.json may differ from that
+        # of the run, so it must not replace it
+        if self.generated and run_existed:
+            msg = (
+                'meta_data.json not found, while the run is already imported, '
+                'so the run is left as it is'
+            )
+            raise ImportrunsError(message=msg, debug_details=[f'Run ID: {run.id}'])
+
         self.check_if_essential_metas_changed(run)
 
         if force_update:

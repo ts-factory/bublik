@@ -261,7 +261,7 @@ def incremental_import(run_log, project_id, meta_data, run_completed, force):
 
     set_run_import_mode(run, ImportMode.SOURCE)
 
-    meta_data.handle(run, force_update)
+    meta_data.handle(run, force_update, run_existed=bool(run_id))
 
     if not run_log:
         return run, True
