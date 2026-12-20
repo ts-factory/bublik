@@ -4,7 +4,7 @@
 from collections import Counter
 
 from django.core.exceptions import MultipleObjectsReturned, ObjectDoesNotExist
-from django.db.models import Count
+from django.db.models import Count, Exists, OuterRef, Q
 
 from bublik.core.config.services import ConfigServices
 from bublik.core.exceptions import ImportrunsError
@@ -35,6 +35,9 @@ from bublik.data.serializers import (
 # The test iteration number of the items that the live import makes up for lost
 # events (blank ones)
 BLANK_ITEM_TIN = -2
+
+# The obtained result of the items that the live import has not got the results of
+LOST_RESULT = 'LOST'
 
 
 def add_test(test_name, result_type, parent_test):
@@ -416,6 +419,26 @@ def add_expected_result(
     return expectation
 
 
+def get_blank_iteration_results(run):
+    """
+    Get the items of a run that the live import made up for lost events (blank
+    ones) and that no log has filled in.
+
+    At first they were given the test iteration number of sessions and packages,
+    -1, so such ones are told by having no obtained result but LOST, which only
+    the live import gives. The sessions and packages it was interrupted on have it
+    too, until the log of the run gives them their results.
+    """
+    obtained_results = MetaResult.objects.filter(result=OuterRef('pk'), meta__type='result')
+    only_lost = Exists(obtained_results.filter(meta__value=LOST_RESULT)) & ~Exists(
+        obtained_results.exclude(meta__value=LOST_RESULT),
+    )
+    return TestIterationResult.objects.filter(
+        Q(tin=BLANK_ITEM_TIN) | (Q(tin=-1) & only_lost),
+        test_run=run,
+    )
+
+
 def del_blank_results(blank_results):
     """
     Remove the blank test iteration results, unless any of them holds results
@@ -442,9 +465,7 @@ def del_unfilled_blank_iteration_results(run):
     """
     logger = get_task_or_server_logger()
 
-    deleted = del_blank_results(
-        TestIterationResult.objects.filter(test_run=run, tin=BLANK_ITEM_TIN),
-    )
+    deleted = del_blank_results(get_blank_iteration_results(run))
     if deleted is None:
         logger.warning(
             'some blank test iteration results not filled in by the log have children! '

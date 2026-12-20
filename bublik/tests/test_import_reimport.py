@@ -342,12 +342,13 @@ class UnfilledBlankItemsTest(TestCase):
         self.handle = mock.patch.object(execution, 'handle_iterations').start()
         self.addCleanup(mock.patch.stopall)
 
-    def _blank(self, test, parent=None):
+    def _blank(self, test, parent=None, tin=objects.BLANK_ITEM_TIN):
         row = data.result(
             self.run_row,
             models.TestIteration.objects.create(test=test, hash=''),
+            status=objects.LOST_RESULT,
         )
-        row.tin = objects.BLANK_ITEM_TIN
+        row.tin = tin
         row.parent_package = parent
         row.save()
         return row
@@ -379,6 +380,29 @@ class UnfilledBlankItemsTest(TestCase):
         self._import()
         assert not self._exists(self.blank_row)
         assert not self._exists(child)
+        assert self._exists(self.result_row)
+
+    def test_unfilled_blank_items_of_old_live_imports_are_removed(self):
+        package = self._blank(self.tree.net, tin=-1)
+        child = self._blank(self.tree.ping, parent=package, tin=-1)
+        self._import()
+        assert not self._exists(package)
+        assert not self._exists(child)
+        assert self._exists(self.result_row)
+
+    def test_items_with_results_from_log_are_kept(self):
+        package = self._blank(self.tree.net, tin=-1)
+        models.MetaResult.objects.create(result=package, meta=data.meta('result', 'PASSED'))
+        self.result_row.tin = -1
+        self.result_row.save()
+        rows = (package, 'net', 'pkg'), (self.result_row, 'ping', 'test')
+        self._import(
+            items=[
+                {'test_id': row.exec_seqno, 'name': name, 'type': item_type, 'iters': None}
+                for row, name, item_type in rows
+            ],
+        )
+        assert self._exists(package)
         assert self._exists(self.result_row)
 
     def test_blank_items_of_unfinished_run_are_kept(self):

@@ -19,6 +19,7 @@ from bublik.core.logging import get_task_or_server_logger
 from bublik.core.run.metadata import MetaData
 from bublik.core.run.objects import (
     BLANK_ITEM_TIN,
+    LOST_RESULT,
     add_expected_result,
     add_iteration,
     add_iteration_result,
@@ -368,7 +369,7 @@ class LiveLogContext:
             assert self.executing_something()
             self.ts_microstep()
             result = self.finished_result(self.peek_stack().result)
-            add_obtained_result(result, 'LOST', err='Data was lost during live import')
+            add_obtained_result(result, LOST_RESULT, err='Data was lost during live import')
             self.test_stack.pop()
 
         return on_item_enter, on_item_exit
@@ -402,7 +403,7 @@ class LiveLogContext:
         for item in reversed(self.test_stack):
             self.ts_microstep()
             result = self.finished_result(item.result)
-            add_obtained_result(result, 'LOST')
+            add_obtained_result(result, LOST_RESULT)
         self.test_stack = collections.deque()
 
         # Set the finish time for the whole run
