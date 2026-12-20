@@ -647,7 +647,12 @@ def generate_results_details(test_results):
         requirements = []
         has_err = False
 
-        for meta_result in test_result.meta_results.all():
+        # The verdicts go in the order of their serials, whatever the order they were
+        # saved in
+        for meta_result in sorted(
+            test_result.meta_results.all(),
+            key=lambda mr: (mr.serial, mr.id),
+        ):
             if meta_result.meta.type == 'result':
                 result_type = meta_result.meta.value
             elif meta_result.meta.type == 'verdict':
