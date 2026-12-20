@@ -180,7 +180,11 @@ class ResultService:
             Dictionary with artifacts and verdicts lists
         """
         ResultService.get_result(result_id)
-        result_metas = models.Meta.objects.filter(metaresult__result__id=result_id)
+        # The verdicts go in the order of their serials, as in the result details
+        result_metas = models.Meta.objects.filter(metaresult__result__id=result_id).order_by(
+            'metaresult__serial',
+            'metaresult__id',
+        )
         return {
             'artifacts': list(result_metas.filter(type='artifact').values()),
             'verdicts': list(result_metas.filter(type='verdict').values()),
