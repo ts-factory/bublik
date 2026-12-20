@@ -79,15 +79,14 @@ class MetaData:
                 ),
             )
             logger.info(f'running command: {cmd}')
-            subprocess.run(cmd, stdout=subprocess.PIPE, check=False)
+            subprocess.run(cmd, stdout=subprocess.PIPE, check=True)
+            return MetaData.load(os.path.join(process_dir, 'meta_data.json'), project)
 
         except (subprocess.CalledProcessError, FileNotFoundError) as e:
             msg = 'failed to generate metadata using per-project generate_metadata.py'
             raise ImportrunsError(
                 msg,
             ) from e
-
-        return MetaData.load(os.path.join(process_dir, 'meta_data.json'), project)
 
     def __check_metadata(self, meta_data):
         logger = get_task_or_server_logger()

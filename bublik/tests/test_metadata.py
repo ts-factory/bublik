@@ -3,12 +3,14 @@
 
 import json
 import os
+import subprocess
 import tempfile
 from unittest import mock
 
 from django.test import SimpleTestCase, TestCase
 
 from bublik.core.config.services import ConfigServices
+from bublik.core.exceptions import ImportrunsError
 from bublik.core.run import metadata
 from bublik.core.run.services import RunService
 from bublik.data import models
@@ -52,6 +54,23 @@ class GenerateMetaDataTest(SimpleTestCase):
         meta_data = metadata.MetaData.generate(self.process_dir, project)
         assert meta_data.project is project
         assert self.script.call_args.args[0][-2:] == ['--project', 'proj']
+
+    def test_failure_of_the_script_fails_the_import(self):
+        for error in (
+            subprocess.CalledProcessError(1, 'generate_metadata.py'),
+            FileNotFoundError('generate_metadata.py'),
+        ):
+            self.script.side_effect = error
+            with self.subTest(error=error), self.assertRaisesMessage(
+                ImportrunsError,
+                'failed to generate metadata',
+            ):
+                metadata.MetaData.generate(self.process_dir, models.Project(id=1, name='proj'))
+
+    def test_script_writing_no_metadata_fails_the_import(self):
+        self.script.side_effect = None
+        with self.assertRaisesMessage(ImportrunsError, 'failed to generate metadata'):
+            metadata.MetaData.generate(self.process_dir, models.Project(id=1, name='proj'))
 
 
 @data.isolated_caches
