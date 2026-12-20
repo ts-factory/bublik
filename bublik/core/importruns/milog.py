@@ -10,6 +10,7 @@ from django.db import DatabaseError, InterfaceError
 from bublik.core.exceptions import ImportrunsError
 from bublik.core.importruns.stats import counted, timed
 from bublik.core.logging import get_task_or_server_logger
+from bublik.core.run.objects import add_meta_result
 from bublik.core.shortcuts import serialize
 from bublik.data.models import (
     ChartView,
@@ -21,7 +22,6 @@ from bublik.data.serializers import (
     MeasurementResultListSerializer,
     MeasurementResultSerializer,
     MeasurementSerializer,
-    MetaResultSerializer,
     ViewSerializer,
 )
 
@@ -310,12 +310,10 @@ class HandlerArtifacts:
                 self.handle_artifact(artifact)
 
     def handle_artifact(self, artifact):
-        m_data = {'type': 'artifact', 'value': artifact}
-        mr_serializer = serialize(
-            MetaResultSerializer,
-            {'meta': m_data, 'result': self.test_iter_result.id},
+        add_meta_result(
+            m_data={'type': 'artifact', 'value': artifact},
+            mr_data={'result': self.test_iter_result},
         )
-        mr_serializer.get_or_create()
 
     def handle_artifacts(self, artifacts):
         for artifact in artifacts:
