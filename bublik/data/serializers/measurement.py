@@ -9,6 +9,7 @@ from bublik.core.hash_system import HashedModelSerializer
 from bublik.core.logging import get_task_or_server_logger
 from bublik.core.measurement.representation import MeasurementRepresentation
 from bublik.core.meta.categorization import categorize_meta
+from bublik.core.queries import get_first_or_create
 from bublik.core.shortcuts import serialize
 from bublik.data.models import Measurement, MeasurementResult, MeasurementResultList, View
 from bublik.data.serializers.meta import MetaSerializer
@@ -62,7 +63,9 @@ class MeasurementResultCommonSerializer(ModelSerializer):
         model = self.Meta.model
         value = self.validated_data.pop('value')
         serial = self.validated_data.pop('serial')
-        mmr, created = model.objects.get_or_create(
+        # A result may have repeated rows, left by the imports of earlier versions
+        mmr, created = get_first_or_create(
+            model.objects,
             **self.validated_data,
             defaults={'value': value, 'serial': serial},
         )

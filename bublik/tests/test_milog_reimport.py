@@ -9,7 +9,11 @@ from bublik.core.importruns.milog import HandlerArtifacts, results_with_measurem
 from bublik.core.importruns.source import execution
 from bublik.core.importruns.stats import collect_import_stats
 from bublik.data.models import ChartView, MeasurementResult, MeasurementResultList
-from bublik.tests.fake_generator import gen_mi_entry, gen_test_iteration_result_simple
+from bublik.tests.fake_generator import (
+    gen_mi_entry,
+    gen_test_iteration_result_simple,
+    repeat_measurement_rows,
+)
 
 
 def mi_log(*results, views=()):
@@ -105,7 +109,14 @@ class MiLogReimportTest(TestCase):
         assert MeasurementResultList.objects.filter(result=other).exists()
         assert ChartView.objects.filter(result=other).exists()
 
+    def test_repeated_rows_are_removed(self):
+        rows = self._all_rows()
+        repeat_measurement_rows(self.result)
+        self._replace(mi_log(1, 2, views=['graph', 'point']))
+        assert self._all_rows() == rows
+
     def test_rows_are_kept_if_log_fails(self):
+        repeat_measurement_rows(self.result)
         rows = self._all_rows()
         failing = mi_log(1)
         failing['version'] = '2'

@@ -11,6 +11,17 @@ def get_or_none(objects, *args, **kwargs):
         return None
 
 
+def get_first_or_create(objects, defaults=None, **kwargs):
+    """
+    The same as get_or_create(), but if there are several such objects in the
+    database, the first of them is returned instead of failing.
+    """
+    obj = objects.filter(**kwargs).order_by('id').first()
+    if obj is not None:
+        return obj, False
+    return objects.create(**kwargs, **(defaults or {})), True
+
+
 class MetaResultsQuery:
     def __init__(self, meta_results):
         self.results = meta_results

@@ -10,6 +10,7 @@ from django.db import DatabaseError, InterfaceError
 from bublik.core.exceptions import ImportrunsError
 from bublik.core.importruns.stats import counted, current_stats, timed
 from bublik.core.logging import get_task_or_server_logger
+from bublik.core.queries import get_first_or_create
 from bublik.core.run.objects import add_meta_result
 from bublik.core.shortcuts import serialize
 from bublik.data.models import (
@@ -237,7 +238,8 @@ class ViewValueLevel(InstanceLevel, Saver):
         view_serializer = serialize(ViewSerializer, {'metas': self.metas})
         view, _ = view_serializer.get_or_create()
 
-        chart_view, _ = ChartView.objects.get_or_create(
+        chart_view, _ = get_first_or_create(
+            ChartView.objects,
             view=view,
             measurement=self.find_measurement,
             result=test_iter_result,
@@ -432,8 +434,9 @@ class HandlerArtifacts:
         Make the measurement results and chart views of the iteration result the
         ones of the given MI artifacts. The ones that the artifacts still give are
         left as they are, as most items of a run imported again have not changed
-        since, and the others are removed. If some of them fail to be saved, the
-        ones saved before are all kept, as they may be the ones that failed.
+        since, and the others are removed, along with repeated rows. If some of them
+        fail to be saved, the ones saved before are all kept, as they may be the ones
+        that failed.
         """
         self.handle_mi_artifacts(artifacts)
         if self.failed:
