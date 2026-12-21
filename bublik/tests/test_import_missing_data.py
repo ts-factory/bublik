@@ -9,7 +9,7 @@ from django.test import SimpleTestCase
 import requests
 
 from bublik.core import checks, url
-from bublik.core.exceptions import URLFetchError
+from bublik.core.exceptions import ImportrunsError, URLFetchError
 from bublik.core.importruns import import_run as module
 from bublik.core.importruns.source import run_traversal
 
@@ -63,6 +63,11 @@ class ImportRunTest(SimpleTestCase):
                 str(status),
             ):
                 self._import(available=('bublik.json',), missing_status=status)
+        self.incremental_import.assert_not_called()
+
+    def test_import_fails_if_metadata_is_lost_after_the_run_is_found(self):
+        with self.assertRaisesMessage(ImportrunsError, 'now it is missing'):
+            self._import(available=('bublik.json',))
         self.incremental_import.assert_not_called()
 
     def test_import_fails_if_the_server_fails_to_give_a_log(self):

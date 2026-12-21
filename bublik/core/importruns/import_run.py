@@ -140,7 +140,7 @@ def with_import_events(func):
 
 
 @with_import_events
-def import_run(  # noqa: C901
+def import_run(
     job_id: int,
     task_id: str,
     run_source_url: str,
@@ -160,14 +160,21 @@ def import_run(  # noqa: C901
 
         logger.info(f'downloading and parsing meta_data at {process_dir=}')
 
-        # Fetch meta_data.json if available. Neither it nor the logs must be taken as
-        # missing if the server fails to give them
+        # Fetch meta_data.json. Neither it nor the logs must be taken as missing if the
+        # server fails to give them
         meta_data_saved = save_url_to_dir(
             run_source_url,
             process_dir,
             'meta_data.json',
             raise_on_error=True,
         )
+        # The import starts only if the file is found, so now it is missing if it was lost
+        # while the import was waiting to be started
+        if not meta_data_saved:
+            msg = (
+                'meta_data.json was found when the import was scheduled, but now it is missing'
+            )
+            raise ImportrunsError(message=msg)
 
         # Fetch available logs, convert and load JSON log
         log_files = [
@@ -207,50 +214,24 @@ def import_run(  # noqa: C901
                 ) from None
             logger.info('run logs format is valid')
 
-        if meta_data_saved:
-            meta_data_path = os.path.join(process_dir, 'meta_data.json')
+        meta_data_path = os.path.join(process_dir, 'meta_data.json')
 
-            # Validate meta_data.json
-            meta_data_schema = load_schema('meta_data')
-            if meta_data_schema:
-                with open(meta_data_path) as meta_data_file:
-                    meta_data_json = json.load(meta_data_file)
-                try:
-                    validate(instance=meta_data_json, schema=meta_data_schema)
-                except jsonschema.exceptions.ValidationError as jeve:
-                    raise InvalidImportDataError(
-                        message='invalid meta_data.json format',
-                        debug_details=describe_schema_error(jeve, meta_data_json),
-                    ) from None
-                logger.info('meta_data.json format is valid')
+        # Validate meta_data.json
+        meta_data_schema = load_schema('meta_data')
+        if meta_data_schema:
+            with open(meta_data_path) as meta_data_file:
+                meta_data_json = json.load(meta_data_file)
+            try:
+                validate(instance=meta_data_json, schema=meta_data_schema)
+            except jsonschema.exceptions.ValidationError as jeve:
+                raise InvalidImportDataError(
+                    message='invalid meta_data.json format',
+                    debug_details=describe_schema_error(jeve, meta_data_json),
+                ) from None
+            logger.info('meta_data.json format is valid')
 
-            # Load meta_data.json
-            meta_data = MetaData.load(meta_data_path, project)
-        else:
-            if project is None:
-                error_msg = (
-                    'meta_data.json not found. You must either add meta_data.json '
-                    'to the run source directory or specify the project so that '
-                    'meta_data.json can be generated using the FILES_TO_GENERATE_METADATA '
-                    'from the corresponding main project configuration.'
-                )
-                raise ImportrunsError(
-                    message=error_msg,
-                )
-
-            # Save to process dir available files for generating metadata
-            files_to_try = ConfigServices.getattr_from_global(
-                GlobalConfigs.PER_CONF.name,
-                'FILES_TO_GENERATE_METADATA',
-                project_id=project.id,
-            )
-            for filename in files_to_try:
-                filename_saved = save_url_to_dir(run_source_url, process_dir, filename)
-                if filename_saved:
-                    logger.info(f'Save {filename} for generating metadata')
-
-            # Generate meta_data.json from available data
-            meta_data = MetaData.generate(process_dir, project.name)
+        # Load meta_data.json
+        meta_data = MetaData.load(meta_data_path, project)
 
         project = meta_data.project if project is None else project
         logger.info(f'the project name is {project.name}')
@@ -286,21 +267,17 @@ def import_run(  # noqa: C901
                 message=msg,
             )
 
-        if meta_data_saved:
-            # A completed run must not be taken as one still going if the server fails
-            # to tell whether the file marking its completion exists
-            run_completed = check_run_file(
-                ConfigServices.getattr_from_global(
-                    GlobalConfigs.PER_CONF.name,
-                    'RUN_COMPLETE_FILE',
-                    project.id,
-                ),
-                run_source_url,
-                logger,
-            )
-        else:
-            # Always count Logs without meta_data.json as completed
-            run_completed = True
+        # A completed run must not be taken as one still going if the server fails
+        # to tell whether the file marking its completion exists
+        run_completed = check_run_file(
+            ConfigServices.getattr_from_global(
+                GlobalConfigs.PER_CONF.name,
+                'RUN_COMPLETE_FILE',
+                project.id,
+            ),
+            run_source_url,
+            logger,
+        )
 
         # Import run incrementally. The logs link is added in the same transaction,
         # as force import removes it along with other metas missing from metadata.
