@@ -166,6 +166,9 @@ class LiveImportNumbersTest(SimpleTestCase):
     def test_lost_end_of_test(self):
         assert self._run(PROLOGUE_FAILED, lost_ends={'prologue'}) == set()
 
+    def test_lost_end_of_last_test(self):
+        assert self._run(ALL_EXECUTED, lost_ends={'rx', 'perf'}) == set()
+
     def test_end_of_package_after_lost_items(self):
         # The end of a package does not tell how many of its items were executed
         lost = {'reset', 'epilogue'}

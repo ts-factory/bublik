@@ -574,11 +574,6 @@ class LiveLogContext:
             # Drop this result: we don't know where it comes from, so it's meaningless
             self.advance_plan(event, False)
             self.max_node_id = max(self.max_node_id, node_id)
-            plan_item, started = self.get_expected_event()
-            logger.debug(
-                f'node_id {node_id} max_node_id {self.max_node_id}, '
-                f'plan_id {plan_id}, exp_plan {plan_item}',
-            )
             return
         self.max_node_id = max(self.max_node_id, node_id)
 
