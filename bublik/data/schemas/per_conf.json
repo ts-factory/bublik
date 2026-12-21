@@ -281,14 +281,6 @@
             "uniqueItems": true,
             "default": ["START_TIMESTAMP", "CFG"]
         },
-        "FILES_TO_GENERATE_METADATA": {
-            "description": "Represents a list of files available via run source link and allows Bublik to generate meta_data.json based on them",
-            "type": "array",
-            "items": {
-                "type": "string"
-            },
-            "uniqueItems": true
-        },
         "CSRF_TRUSTED_ORIGINS": {
             "description": "Domens which Bublik server trusts accepting requests coming from",
             "type": "array",
