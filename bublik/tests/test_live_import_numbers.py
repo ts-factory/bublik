@@ -169,6 +169,17 @@ class LiveImportNumbersTest(SimpleTestCase):
     def test_lost_end_of_last_test(self):
         assert self._run(ALL_EXECUTED, lost_ends={'rx', 'perf'}) == set()
 
+    def test_lost_end_of_package_after_failed_prologue(self):
+        # Nothing is executed after the prologue, so no number is missing
+        executed = ('suite', 'net', 'prologue', 'perf', 'tx', 'rx')
+        assert self._run(executed, lost_ends={'net'}) == set()
+
+    def test_lost_package_after_failed_prologue(self):
+        executed = ('suite', 'net', 'prologue', 'perf', 'tx', 'rx')
+        assert self._run(executed, {'net'}, {'net'}) == {'net'}
+        suite, _, _, perf = self.results[:4]
+        assert perf.parent_package is suite
+
     def test_end_of_package_after_lost_items(self):
         # The end of a package does not tell how many of its items were executed
         lost = {'reset', 'epilogue'}
