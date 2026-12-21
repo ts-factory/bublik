@@ -5,6 +5,7 @@ from enum import Enum
 import logging
 import traceback
 
+from django.db import transaction
 from django.db.models.signals import post_save
 
 from bublik.core.config.reformatting.piplines import (
@@ -31,6 +32,7 @@ def get_config_data_type(config):
     raise ValueError(msg)
 
 
+@transaction.atomic
 def update_config(reformatted_config):
     # only content is reformatted, so validate content only
     serializer = ConfigSerializer(
@@ -40,7 +42,7 @@ def update_config(reformatted_config):
     )
     serializer.is_valid(raise_exception=True)
 
-    # delete configuration if a version with the same content already exists
+    # keep only one of the versions with the same content, the active one if any
     duplicate_version = get_or_none(
         Config.objects.exclude(id=reformatted_config.id),
         type=reformatted_config.type,
@@ -49,16 +51,27 @@ def update_config(reformatted_config):
         content=reformatted_config.content,
     )
     if duplicate_version:
-        duplicate_version_label = (
-            f'{duplicate_version.name} ({duplicate_version.type}, '
-            f'{duplicate_version.project.name if duplicate_version.project else "default"}, '
-            f'v{duplicate_version.version})'
+        # deleting the active version would activate the latest one, which may differ
+        removed_version, kept_version = (
+            (duplicate_version, reformatted_config)
+            if reformatted_config.is_active
+            else (reformatted_config, duplicate_version)
         )
-        logger.warning(f'\tConfiguration removed: duplicate of {duplicate_version_label}')
-        reformatted_config.delete()
-    else:
-        with signal_disabled(post_save, categorize_metas_on_config_change, sender=Config):
-            reformatted_config.save()
+        kept_version_label = (
+            f'{kept_version.name} ({kept_version.type}, '
+            f'{kept_version.project.name if kept_version.project else "default"}, '
+            f'v{kept_version.version})'
+        )
+        logger.warning(
+            f'\tConfiguration v{removed_version.version} removed: '
+            f'duplicate of {kept_version_label}',
+        )
+        removed_version.delete()
+        if removed_version is reformatted_config:
+            return
+
+    with signal_disabled(post_save, categorize_metas_on_config_change, sender=Config):
+        reformatted_config.save()
 
 
 class ConfigReformatStatuses(str, Enum):
