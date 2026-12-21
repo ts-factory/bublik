@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2016-2023 OKTET Labs Ltd. All rights reserved.
 import json
-import os
-import shlex
-import subprocess
 
-from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist
 from django.db.models import F, Q
 import pendulum
@@ -41,8 +37,6 @@ class MetaData:
     5. Get or create / force update run metas.
     """
 
-    FMT_META_DATA_GENERATE = '{path_meta_data_script} --path {process_dir} --project {project}'
-
     def __init__(self, meta_data_json, project=None):
         super().__init__()
         self.project = project
@@ -64,30 +58,6 @@ class MetaData:
     def load(meta_data_filename, project):
         with open(meta_data_filename) as meta_data_file:
             return MetaData(meta_data_file.read(), project)
-
-    @staticmethod
-    def generate(process_dir, project_name):
-        logger = get_task_or_server_logger()
-        logger.info(f'generate meta_data.json at {process_dir}')
-        try:
-            path_meta_data_script = os.path.join(settings.PER_CONF_DIR, 'generate_metadata.py')
-            cmd = shlex.split(
-                MetaData.FMT_META_DATA_GENERATE.format(
-                    path_meta_data_script=path_meta_data_script,
-                    process_dir=process_dir,
-                    project=project_name,
-                ),
-            )
-            logger.info(f'running command: {cmd}')
-            subprocess.run(cmd, stdout=subprocess.PIPE, check=False)
-
-        except (subprocess.CalledProcessError, FileNotFoundError) as e:
-            msg = 'failed to generate metadata using per-project generate_metadata.py'
-            raise ImportrunsError(
-                msg,
-            ) from e
-
-        return MetaData.load(os.path.join(process_dir, 'meta_data.json'))
 
     def __check_metadata(self, meta_data):
         logger = get_task_or_server_logger()
