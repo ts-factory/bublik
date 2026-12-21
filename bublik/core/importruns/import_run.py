@@ -160,8 +160,14 @@ def import_run(  # noqa: C901
 
         logger.info(f'downloading and parsing meta_data at {process_dir=}')
 
-        # Fetch meta_data.json if available
-        meta_data_saved = save_url_to_dir(run_source_url, process_dir, 'meta_data.json')
+        # Fetch meta_data.json if available. Neither it nor the logs must be taken as
+        # missing if the server fails to give them
+        meta_data_saved = save_url_to_dir(
+            run_source_url,
+            process_dir,
+            'meta_data.json',
+            raise_on_error=True,
+        )
 
         # Fetch available logs, convert and load JSON log
         log_files = [
@@ -172,7 +178,11 @@ def import_run(  # noqa: C901
             'raw_log_bundle.tpxz',
         ]
         log_file = next(
-            (f for f in log_files if save_url_to_dir(run_source_url, process_dir, f)),
+            (
+                f
+                for f in log_files
+                if save_url_to_dir(run_source_url, process_dir, f, raise_on_error=True)
+            ),
             None,
         )
         if log_file:
@@ -277,6 +287,8 @@ def import_run(  # noqa: C901
             )
 
         if meta_data_saved:
+            # A completed run must not be taken as one still going if the server fails
+            # to tell whether the file marking its completion exists
             run_completed = check_run_file(
                 ConfigServices.getattr_from_global(
                     GlobalConfigs.PER_CONF.name,

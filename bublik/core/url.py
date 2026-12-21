@@ -36,6 +36,23 @@ def get_url(url_str, raise_for_status=True, quiet_404=False, timeout=None):
     return req
 
 
+def get_fetch_error(url_str, action, response=None):
+    """
+    Return the error of failing to check or download the file at the URL. Its message
+    is shown to users, so the text of the original error, which may have internal
+    details such as the address of a proxy, must not be added to it.
+    """
+    reason = (
+        'failed to get a response from the server'
+        if response is None
+        else f'the server responded with {response.status_code}'
+    )
+    return URLFetchError(
+        message=f'failed to {action} {os.path.basename(url_str)}: {reason}',
+        debug_details=[f'URL: {url_str}'],
+    )
+
+
 def fetch_url(url_str, quiet_404=False):
     try:
         req = get_url(url_str, quiet_404=quiet_404)
@@ -46,13 +63,17 @@ def fetch_url(url_str, quiet_404=False):
     return req.text
 
 
-def save_url_to_fd(url_str, fd_out, quiet_404=False):
+def save_url_to_fd(url_str, fd_out, quiet_404=False, raise_on_error=False):
     logger = get_task_or_server_logger()
     try:
         req = get_url(url_str, quiet_404=quiet_404)
         if req is None:
             return False
-    except requests.exceptions.HTTPError as e:
+    except requests.exceptions.RequestException as e:
+        if raise_on_error:
+            raise get_fetch_error(url_str, 'download', e.response) from e
+        if not isinstance(e, requests.exceptions.HTTPError):
+            raise
         logger.error(e)
         return False
 
@@ -65,13 +86,23 @@ def save_url_to_fd(url_str, fd_out, quiet_404=False):
     return True
 
 
-def save_url_to_dir(url_base, save_dir, file_name, quiet_404=True):
+def save_url_to_dir(url_base, save_dir, file_name, quiet_404=True, raise_on_error=False):
+    """
+    Save the file at the URL to the directory and return whether it is saved.
+    With raise_on_error, False means that the file does not exist, and
+    URLFetchError is raised if it cannot be downloaded for another reason.
+    """
     saved = False
     url_str = os.path.join(url_base, file_name)
     file_path = os.path.join(save_dir, file_name)
 
     with open(file_path, 'wb') as fd:
-        saved = save_url_to_fd(url_str, fd, quiet_404=quiet_404)
+        saved = save_url_to_fd(
+            url_str,
+            fd,
+            quiet_404=quiet_404,
+            raise_on_error=raise_on_error,
+        )
 
     if not saved:
         os.unlink(file_path)
