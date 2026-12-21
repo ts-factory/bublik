@@ -285,7 +285,8 @@ class ClassificationReadToolsTest(TestCase):
 
 
 class LeafResultsIssuesColumnTest(SimpleTestCase):
-    def test_the_table_shows_the_stamps(self):
+    @staticmethod
+    def _render(**issue_fields):
         payload = RunLeafResultsPayload.model_validate(
             {
                 'leaf': {'result_id': 1, 'run_id': 2, 'test_name': 'ping', 'path': ['ping']},
@@ -321,6 +322,7 @@ class LeafResultsIssuesColumnTest(SimpleTestCase):
                                 'rule_result_id': 345,
                                 'rule_id': 9,
                                 'origin': 'import',
+                                **issue_fields,
                             },
                         ],
                         'effective_expected': True,
@@ -329,6 +331,20 @@ class LeafResultsIssuesColumnTest(SimpleTestCase):
                 ],
             },
         )
-        rendered = render_run_leaf_results(payload)
+        return render_run_leaf_results(payload)
+
+    def test_the_table_shows_the_stamps(self):
+        rendered = self._render()
         assert '| Classification | Issues | Verdicts |' in rendered
-        assert '#12 Packet loss (open) [known-issue, expected; stamp 345]' in rendered
+        assert (
+            'Packet loss (open), no bug key [known-issue, expected; issue_id 12; stamp 345]'
+        ) in rendered
+        # The ID must not pass for the number of a bug.
+        assert '#12' not in rendered
+
+    def test_the_table_names_the_bug_with_its_tracker(self):
+        url = 'https://bugs.example.com/42'
+        rendered = self._render(bug_key='ref://BUGS/42', bug_url=url)
+        assert f'Packet loss (open), bug ref://BUGS/42 ({url}) [' in rendered
+        rendered = self._render(bug_key='ref://GONE/42')
+        assert 'bug ref://GONE/42 (tracker not configured, no link) [' in rendered

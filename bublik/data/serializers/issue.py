@@ -267,8 +267,11 @@ class IssueSerializer(ModelSerializer):
             ).exists()
         )
 
+        # A missing key may still be added: that loses nothing, and it is the
+        # only way to link an issue that was classified under without one.
         if (
             has_classified_results
+            and self.instance.bug_key is not None
             and 'bug_key' in attrs
             and attrs['bug_key'] != self.instance.bug_key
         ):
@@ -478,7 +481,7 @@ class IssueRuleSerializer(ModelSerializer):
             and new_issue.state == IssueState.CLOSED
             and (self.instance is None or new_issue != self.instance.issue)
         ):
-            msg = f'Issue #{new_issue.id} is closed. Reopen it before adding rules.'
+            msg = f'Issue with ID {new_issue.id} is closed. Reopen it before adding rules.'
             raise serializers.ValidationError({'issue': msg})
 
         # A rule matches the results of a test; packages and sessions are

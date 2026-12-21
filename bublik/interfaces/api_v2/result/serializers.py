@@ -105,6 +105,10 @@ class ResultMeasurementsResponseSerializer(serializers.Serializer):
     tables = serializers.ListField(child=serializers.DictField())
 
 
+# What a new issue may be created with when classifying results under it.
+NEW_ISSUE_FIELDS = ('title', 'description', 'bug_key')
+
+
 @extend_schema_field(
     {
         'oneOf': [
@@ -195,11 +199,24 @@ class ClassifyRequestSerializer(ClassifyOptionsRequestSerializer):
 
     def validate_issue(self, value):
         # A new issue's fields are validated in full by the view, once the
-        # project (that of the classified result) is known.
+        # project (that of the classified result) is known. Those it has no
+        # place for are refused here rather than ignored: a bug sent under
+        # another name would leave the issue without its bug key. A project
+        # may be sent, but the issue goes to that of the results anyway.
         # bool is a subclass of int, but `true` is not an issue ID.
         is_id = isinstance(value, int) and not isinstance(value, bool)
         is_id_str = isinstance(value, str) and value.isascii() and value.isdecimal()
-        if is_id or is_id_str or isinstance(value, dict):
+        if isinstance(value, dict):
+            unknown = sorted(set(value) - {*NEW_ISSUE_FIELDS, 'project'})
+            if unknown:
+                msg = (
+                    f'Unknown fields of a new issue: {", ".join(unknown)}. '
+                    f'It takes {", ".join(NEW_ISSUE_FIELDS)}, with the bug as '
+                    'bug_key in ref://TRACKER/KEY form.'
+                )
+                raise serializers.ValidationError(msg)
+            return value
+        if is_id or is_id_str:
             return value
         msg = 'Expected an issue ID or an object with the new issue fields.'
         raise serializers.ValidationError(msg)

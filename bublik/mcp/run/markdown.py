@@ -227,14 +227,26 @@ def _expected_result_text(expected_results) -> str:
     return ', '.join(values) if values else '-'
 
 
+def _bug_text(issue: RunLeafResultIssue) -> str:
+    """The issue's bug with its tracker and link, or that it has none."""
+    if issue.bug_key is None:
+        return 'no bug key'
+    return f'bug {issue.bug_key} ({issue.bug_url or "tracker not configured, no link"})'
+
+
 def _issues_text(issues: list[RunLeafResultIssue]) -> str:
-    """One line per stamp: the issue, the rule's category and disposition, the stamp id."""
+    """
+    One line per stamp: the issue and its bug, the rule's category and
+    disposition, and the IDs. The issue's ID is named as such: a bare `#12`
+    reads as the number of a bug in a tracker.
+    """
     lines = []
     for issue in issues:
         disposition = {True: 'expected', False: 'unexpected', None: 'no disposition'}
         lines.append(
-            f'#{issue.issue_id} {issue.issue_title} ({issue.issue_state}) '
-            f'[{issue.category}, {disposition[issue.expected]}; stamp {issue.rule_result_id}]',
+            f'{issue.issue_title} ({issue.issue_state}), {_bug_text(issue)} '
+            f'[{issue.category}, {disposition[issue.expected]}; '
+            f'issue_id {issue.issue_id}; stamp {issue.rule_result_id}]',
         )
     return '<br>'.join(lines) if lines else '-'
 

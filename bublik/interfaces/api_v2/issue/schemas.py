@@ -151,8 +151,9 @@ issue_viewset_schema = extend_schema_view(
             400: OpenApiResponse(
                 response=ErrorResponseSerializer,
                 description=(
-                    'Issue validation failed, e.g. changing the bug key on an '
-                    'issue that already has classified results'
+                    'Issue validation failed, e.g. changing the bug key of an '
+                    'issue that already has classified results (one without a '
+                    'bug key may still be given one)'
                 ),
             ),
             403: OpenApiResponse(
