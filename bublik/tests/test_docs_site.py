@@ -7,9 +7,12 @@ import tempfile
 
 from django.test import TestCase, override_settings
 
+from bublik.mcp import docs
+
 
 PAGE = '<a href="/__bublik_url_prefix__/docs/blog">Blog</a>'
 SCRIPT = 'r.p="/__bublik_url_prefix__/docs/"'
+MARKDOWN = '# Runs\n\n![Runs](/__bublik_url_prefix__/docs/user-guide/img/runs.webp)\n'
 IMAGE = b'RIFF /__bublik_url_prefix__ WEBP'
 
 _LOCMEM = {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}
@@ -26,11 +29,14 @@ class DocsSiteTest(TestCase):
         (self.docs_dir / 'assets').mkdir()
         (self.docs_dir / 'index.html').write_text(PAGE, encoding='utf-8')
         (self.docs_dir / 'user-guide/runs.html').write_text(PAGE, encoding='utf-8')
+        (self.docs_dir / 'user-guide/runs.md').write_text(MARKDOWN, encoding='utf-8')
         (self.docs_dir / 'assets/main.js').write_text(SCRIPT, encoding='utf-8')
         (self.docs_dir / 'user-guide/img/runs.webp').write_bytes(IMAGE)
         settings = override_settings(BUBLIK_DOCS_STATIC=str(self.docs_dir))
         settings.enable()
         self.addCleanup(settings.disable)
+        docs.reset_index_cache()
+        self.addCleanup(docs.reset_index_cache)
 
     def content(self, response):
         if response.streaming:
@@ -83,3 +89,10 @@ class DocsSiteTest(TestCase):
 
     def test_missing_page(self):
         self.assertEqual(self.client.get('/docs/user-guide/missing').status_code, 404)
+
+    @override_settings(URL_PREFIX='bublik')
+    def test_markdown_read_by_the_docs_tools_gets_the_prefix(self):
+        markdown = docs.get_doc('user-guide/runs')['markdown']
+
+        self.assertIn('](/bublik/docs/user-guide/img/runs.webp)', markdown)
+        self.assertNotIn('__bublik_url_prefix__', markdown)
