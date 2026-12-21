@@ -57,8 +57,30 @@ class Command(BaseCommand):
         )
 
     @transaction.atomic
-    def create_and_assign_meta_categories(self, meta_categories, project_id):
+    def update_meta_categories(self, meta_categories, project_id):
+        """
+        Bring the categories of the project to those of the configuration.
+
+        A category the configuration still has is updated, not made again:
+        an import going on links the metas it makes to the categories it
+        finds, and fails to commit if one of them is gone by then.
+        """
         logger = get_task_or_server_logger()
+
+        kept = {}
+        removed = []
+        for category_obj in MetaCategory.objects.filter(project_id=project_id).order_by('id'):
+            # A name is not unique among the default categories.
+            if category_obj.name in meta_categories and category_obj.name not in kept:
+                kept[category_obj.name] = category_obj
+            else:
+                removed.append(category_obj.id)
+        if removed:
+            logger.info(
+                f'[project id={project_id}] removing {len(removed)} meta categories '
+                'missing from the configuration',
+            )
+            MetaCategory.objects.filter(id__in=removed).delete()
 
         for category, category_data in meta_categories.items():
             logger.debug(f'[project id={project_id}] item: {{{category}: {category_data}}}')
@@ -84,26 +106,43 @@ class Command(BaseCommand):
                     f'defaulting to {self.DEFAULT_META_PRIORITY}',
                 )
 
-            logger.debug(f'[project id={project_id}] creating category: {category}')
-            category_obj = MetaCategory.objects.create(
-                name=category,
-                priority=priority,
-                comment=comment,
-                type=type,
-                project_id=project_id,
-            )
+            fields = {'priority': priority, 'comment': comment, 'type': type}
+            category_obj = kept.get(category)
+            if category_obj is None:
+                logger.debug(f'[project id={project_id}] creating category: {category}')
+                category_obj = MetaCategory.objects.create(
+                    name=category,
+                    project_id=project_id,
+                    **fields,
+                )
+            else:
+                changed = [
+                    field
+                    for field, value in fields.items()
+                    if getattr(category_obj, field) != value
+                ]
+                if changed:
+                    logger.debug(
+                        f'[project id={project_id}] updating category {category}: {changed}',
+                    )
+                    for field in changed:
+                        setattr(category_obj, field, fields[field])
+                    category_obj.save(update_fields=changed)
 
+            current_patterns = set(category_obj.pattern.values_list('pattern', flat=True))
+            category_obj.pattern.exclude(pattern__in=patterns).delete()
             metas_query = Q(type=type)
             if patterns:
                 patterns_query = Q()
                 for pattern in patterns:
-                    logger.debug(
-                        f'[project id={project_id}] creating category pattern: {pattern}',
-                    )
-                    MetaPattern.objects.create(
-                        pattern=pattern,
-                        category=category_obj,
-                    )
+                    if pattern not in current_patterns:
+                        logger.debug(
+                            f'[project id={project_id}] creating category pattern: {pattern}',
+                        )
+                        MetaPattern.objects.create(
+                            pattern=pattern,
+                            category=category_obj,
+                        )
                     patterns_query |= Q(name__regex=pattern)
                 metas_query &= patterns_query
 
@@ -111,7 +150,14 @@ class Command(BaseCommand):
                 f'[project id={project_id}] assigning metas to {category} '
                 f'using filter: {metas_query}',
             )
-            category_obj.metas.add(*Meta.objects.filter(metas_query))
+            metas = Meta.objects.filter(metas_query)
+            # The metas no longer of the category are told in the statement
+            # removing them: a meta committed with its link between two
+            # statements would be taken for one of them.
+            category_obj.metas.through.objects.filter(metacategory=category_obj).exclude(
+                meta__in=metas,
+            ).delete()
+            category_obj.metas.add(*metas)
 
     def handle(self, *args, **options):
         logger = get_task_or_server_logger()
@@ -123,16 +169,6 @@ class Command(BaseCommand):
         project_name = options['project_name']
         project = Project.objects.get(name=project_name) if project_name else None
         project_id = project.id if project else None
-
-        # Delete the categories created from the configuration that belong
-        # to the specified project; if no project is specified, delete all categories.
-        meta_categories_to_delete = MetaCategory.objects.all()
-        msg = 'removing all meta categories'
-        if project_id:
-            meta_categories_to_delete = meta_categories_to_delete.filter(project_id=project_id)
-            msg += f' associated with the {project_name} project'
-        logger.info(msg)
-        meta_categories_to_delete.delete()
 
         # When running categorization with the default configuration,
         # categories need to be updated for all projects, since the default categories
@@ -167,24 +203,23 @@ class Command(BaseCommand):
             if pid is not None:
                 meta_categories.update(get_meta_content(pid))
 
-            # Create and assign meta categories for the project
+            # Update the meta categories of the project and assign metas to them
             if not meta_categories:
                 logger.warning(
-                    f'[project id={pid}] meta categorization skipped due to empty '
+                    f'[project id={pid}] no meta categories are left due to empty '
                     'configuration content',
                 )
+            try:
+                logger.debug(
+                    f'[project id={pid}] update and assign meta categories',
+                )
+                self.update_meta_categories(meta_categories, pid)
+            except Exception as e:
+                logger.critical(
+                    f'[project id={pid}] failed to update and assign meta categories: {e}',
+                )
             else:
-                try:
-                    logger.debug(
-                        f'[project id={pid}] create and assign meta categories',
-                    )
-                    self.create_and_assign_meta_categories(meta_categories, pid)
-                except Exception as e:
-                    logger.critical(
-                        f'[project id={pid}] failed to create and assign meta categories: {e}',
-                    )
-                else:
-                    ProjectCache(pid).metas.load()
-                    logger.debug(f'[project id={pid}] metas categories cache was updated')
+                ProjectCache(pid).metas.load()
+                logger.debug(f'[project id={pid}] metas categories cache was updated')
 
         logger.debug(f'completed in [{datetime.now() - start_time}]')
