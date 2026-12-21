@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import collections
+from copy import deepcopy
 from datetime import timedelta
+from itertools import count
 from typing import ClassVar
 
 from django.conf import settings
@@ -100,7 +102,6 @@ class TestStackItem:
     def __init__(
         self,
         test_stack_type=None,
-        seqno=None,
         node_id=None,
         plan_id=None,
         test=None,
@@ -108,7 +109,6 @@ class TestStackItem:
         result=None,
     ):
         self.test_stack_type = test_stack_type
-        self.seqno = seqno
         self.node_id = node_id
         self.plan_id = plan_id
         self.test = test
@@ -127,6 +127,8 @@ class LiveLogContext:
     TRIP_TIME = 60
     # Node ID assigned to test items that were lost
     LOST_ITEM_NODE_ID = -1
+    # Whether max_node_id takes all the items executed so far into account
+    max_node_id_exact = True
 
     REQUIRED_EVENT_DATA: ClassVar[dict[str, list[str]]] = {
         'test_start': ['id', 'parent', 'plan_id', 'ts', 'node_type', 'name'],
@@ -229,7 +231,6 @@ class LiveLogContext:
             set_run_status(self.run, 'RUN_STATUS_RUNNING')
 
         self.test_stack = collections.deque()
-        self.current_seqno = 1
         self.max_node_id = 0
         self.node_conv = NodeIDConverter()
 
@@ -267,8 +268,7 @@ class LiveLogContext:
         return 0
 
     def push_stack_item(self, **kwargs):
-        self.test_stack.append(TestStackItem(**kwargs, seqno=self.current_seqno))
-        self.current_seqno += 1
+        self.test_stack.append(TestStackItem(**kwargs))
 
     def pop_stack_item(self):
         self.test_stack.pop()
@@ -327,16 +327,61 @@ class LiveLogContext:
     def param_list_to_dict(param_list):
         return dict(param_list or [])
 
-    def plan_skip_handlers(self):
+    def get_lost_items_numbers(self, event, stop_at_start):
+        """
+        Get the numbers of the plan items to be skipped up to the given event, by
+        their plan IDs. The numbers are the ones TE gives, as in the run log.
+
+        TE does not number the items it does not execute, such as the ones left out
+        after a failed prologue. So if there are more items than unused numbers, it
+        is not known which of them were executed. Then only the items still running
+        at the event are numbered, as the parents of the next ones. The same is done
+        if some of the previous numbers might belong to items that were lost.
+        """
+        entered = []
+        running = []
+
+        def on_item_enter(plan_item):
+            entered.append(plan_item.id)
+            running.append(plan_item.id)
+
+        def on_item_exit(plan_item):
+            if running:
+                running.pop()
+
+        deepcopy(self.plan_tracker).skip_until(
+            event['plan_id'],
+            stop_at_start,
+            on_item_enter,
+            on_item_exit,
+        )
+
+        # The item that ends is one of the skipped ones, unlike the one that starts
+        last_id = event['id'] - 1 if stop_at_start else event['id']
+        if self.max_node_id_exact and len(entered) == last_id - self.max_node_id:
+            return dict(zip(entered, count(self.max_node_id + 1)))
+
+        numbers = {}
+        if running and not stop_at_start:
+            numbers[running.pop()] = event['id']
+        # Only the number of the nearest parent is known for sure
+        parent_id = event.get('parent', event['id'] - 1)
+        numbers.update(zip(reversed(running), count(parent_id, -1)))
+        return numbers
+
+    def plan_skip_handlers(self, numbers):
         """
         Prepare plan item handlers to skip items.
 
         The gap will be filled with blank test iterations (i.e. without any
-        arguments) and test iteration results with status 'LOST'.
+        arguments) and test iteration results with status 'LOST'. The items that
+        have no number are left out, as they may not have been executed.
         """
 
         # mirror the actions on self.test_stack
         def on_item_enter(plan_item):
+            if plan_item.id not in numbers:
+                return
             assert not self.executing_test()
             self.ts_microstep()
             # Create Test
@@ -352,7 +397,7 @@ class LiveLogContext:
                 run=self.run,
                 parent_package=parent_result,
                 tin=-2,
-                exec_seqno=self.current_seqno,
+                exec_seqno=numbers[plan_item.id],
             )
             self.push_stack_item(
                 test_stack_type=plan_item.node_type,
@@ -365,6 +410,8 @@ class LiveLogContext:
 
         def on_item_exit(plan_item):
             assert self.executing_something()
+            if self.peek_stack().plan_id != plan_item.id:
+                return
             self.ts_microstep()
             result = self.finished_result(self.peek_stack().result)
             add_obtained_result(result, 'LOST', err='Data was lost during live import')
@@ -372,28 +419,31 @@ class LiveLogContext:
 
         return on_item_enter, on_item_exit
 
-    def advance_plan(self, target_plan_id, stop_at_start, target_dt):
+    def advance_plan(self, event, stop_at_start):
         """
-        Fast-forward test execution state to the point where target_plan_id
-        is the plan id of the next expected test_start event (or test_end,
-        depending on the value of the stop_at_start parameter).
+        Fast-forward test execution state to the point where the given event is
+        the next expected test_start event (or test_end, depending on the value
+        of the stop_at_start parameter).
         """
 
-        on_item_enter, on_item_exit = self.plan_skip_handlers()
+        numbers = self.get_lost_items_numbers(event, stop_at_start)
+        on_item_enter, on_item_exit = self.plan_skip_handlers(numbers)
         if on_item_enter is not None and on_item_exit is not None:
             self.plan_tracker.skip_until(
-                target_plan_id,
+                event['plan_id'],
                 stop_at_start,
                 on_item_enter,
                 on_item_exit,
             )
             # We will discard the results anyway
-            event = self.plan_tracker.peek_event()
-            if not stop_at_start and event is not None:
-                item, enter = event
+            plan_event = self.plan_tracker.peek_event()
+            if not stop_at_start and plan_event is not None:
+                item, enter = plan_event
                 assert not enter
                 on_item_exit(item)
                 self.plan_tracker.next_event()
+                # The end of a package does not tell the numbers of its lost items
+                self.max_node_id_exact = item.node_type == ResultType.TEST
 
     def fatal_error(self):
         """Finish the import after a fatal error."""
@@ -430,13 +480,14 @@ class LiveLogContext:
                 f'node_id {node_id} max_node_id {self.max_node_id}, '
                 f'plan_id {plan_id}, exp_plan {plan_item}',
             )
-            self.advance_plan(plan_id, True, ts)
+            self.advance_plan(event, True)
             plan_item, started = self.get_expected_event()
             logger.debug(
                 f'node_id {node_id} max_node_id {self.max_node_id}, '
                 f'plan_id {plan_id}, exp_plan {plan_item}',
             )
         self.max_node_id = node_id
+        self.max_node_id_exact = True
 
         if plan_item.id < plan_id:
             self.plan_tracker.skip_until(plan_id, True)
@@ -487,7 +538,7 @@ class LiveLogContext:
             run=self.run,
             parent_package=parent_result,
             tin=test_tin,
-            exec_seqno=self.current_seqno,
+            exec_seqno=node_id,
         )
 
         self.push_stack_item(
@@ -513,7 +564,6 @@ class LiveLogContext:
 
         logger.debug(f'handing test end {event}')
 
-        self.max_node_id = max(self.max_node_id, node_id)
         if not self.executing_something() or plan_id != self.test_stack[-1].plan_id:
             logger.warning('Some test control events were lost (end)')
             plan_item, started = self.get_expected_event()
@@ -522,17 +572,20 @@ class LiveLogContext:
                 f'plan_id {plan_id}, exp_plan {plan_item}',
             )
             # Drop this result: we don't know where it comes from, so it's meaningless
-            self.advance_plan(plan_id, False, ts)
+            self.advance_plan(event, False)
+            self.max_node_id = max(self.max_node_id, node_id)
             plan_item, started = self.get_expected_event()
             logger.debug(
                 f'node_id {node_id} max_node_id {self.max_node_id}, '
                 f'plan_id {plan_id}, exp_plan {plan_item}',
             )
             return
+        self.max_node_id = max(self.max_node_id, node_id)
 
         plan_item, started = self.get_expected_event()
         if started:
             self.plan_tracker.skip_until(plan_id, False)
+            self.max_node_id_exact = False
 
         plan_item, started = self.get_expected_event()
         assert not started, f'expected end event, got start event for {plan_item}'
@@ -546,6 +599,8 @@ class LiveLogContext:
 
         logger.debug(f'adding result for {plan_item}')
 
+        # The number of an item whose start was lost might have been a guess
+        current_item.result.exec_seqno = node_id
         # Set TestIterationResult finish time
         test_iteration_result = self.finished_result(current_item.result)
 
