@@ -490,7 +490,8 @@ class LiveLogContext:
         self.max_node_id_exact = True
 
         if plan_item.id < plan_id:
-            self.plan_tracker.skip_until(plan_id, True)
+            # The end of a package might have been lost before the items left out
+            self.advance_plan(event, True)
 
         assert not self.executing_test()
 
