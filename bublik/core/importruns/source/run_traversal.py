@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from functools import wraps
+import logging
 import re
 from typing import TYPE_CHECKING
 from urllib.parse import urljoin
@@ -13,6 +14,7 @@ from bs4 import BeautifulSoup
 
 from bublik.core.checks import check_run_file
 from bublik.core.exceptions import (
+    BublikError,
     RunCompromisedError,
     URLFetchError,
     get_safe_error_message,
@@ -27,6 +29,9 @@ from bublik.interfaces.celery import tasks
 
 if TYPE_CHECKING:
     from rest_framework.request import Request
+
+
+logger = logging.getLogger(__name__)
 
 
 def with_path_processing_events(func):
@@ -105,11 +110,18 @@ def with_run_events(gen_func):
                     if isinstance(error, URLFetchError)
                     else EventLog.SeverityChoices.WARNING
                 )
-                error_data = getattr(error, 'message', type(error).__name__)
+                # Users are given only a safe message, so write the details to the server
+                # error log
+                if isinstance(error, URLFetchError) or not isinstance(error, BublikError):
+                    logger.error(
+                        f'failed to look for runs at {run_source_url}',
+                        exc_info=error,
+                    )
+                error_data = get_safe_error_message(error)
                 create_event(
                     facility=EventLog.FacilityChoices.IMPORTRUNS,
                     severity=severity,
-                    msg=f'skipped subpath {run_source_url} -- Error: {error_data}',
+                    msg=f'no import is started for {run_source_url} -- Error: {error_data}',
                     job_task_execution=self.job_task_execution,
                 )
             yield run_source_url, error
@@ -134,7 +146,15 @@ class HTTPDirectoryTraverser:
         ):
             raise RunCompromisedError
 
-        if check_run_file('meta_data.json', url):
+        # If the server fails to tell whether it is a run, report that, as the run would
+        # be silently skipped otherwise, and look for runs in the subdirectories anyway
+        try:
+            is_run = check_run_file('meta_data.json', url)
+        except URLFetchError as e:
+            is_run = False
+            yield url, e
+
+        if is_run:
             yield url, None
             return
 
