@@ -10,10 +10,14 @@ from django.shortcuts import render
 from django.utils.cache import patch_cache_control
 from django.views.static import serve
 
+from bublik.core.static_site import place_ui_index
+
 
 def render_react(request):
     react_index = os.path.join(settings.BUBLIK_UI_STATIC, 'index.html')
     response = render(request, react_index)
+    # One build of the UI serves every URL prefix
+    response.content = place_ui_index(response.content)
     # index.html names the files of the current UI build, so a browser must not
     # reuse a stored copy without asking: after a UI update the files the old
     # copy refers to are gone. no-cache also keeps the cache middleware from
