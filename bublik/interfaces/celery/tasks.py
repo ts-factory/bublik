@@ -18,6 +18,7 @@ from celery.signals import (
 )
 from django.core.management import call_command
 from django.db import InterfaceError, OperationalError
+from django.utils import timezone
 import pendulum
 
 from bublik import settings
@@ -92,7 +93,7 @@ def task_started_handler(sender=None, task_id=None, **kwargs):
         status=TaskExecution.StatusChoices.REVOKED,
     ).update(
         status=TaskExecution.StatusChoices.RUNNING,
-        started_at=datetime.now(),
+        started_at=timezone.now(),
     )
 
 
@@ -176,7 +177,7 @@ def add_revoked_import_task_event(sender=None, request=None, terminated=None, **
         )
         .update(
             status=TaskExecution.StatusChoices.REVOKED,
-            finished_at=datetime.now(),
+            finished_at=timezone.now(),
         )
     )
     if not revoked:
@@ -212,7 +213,7 @@ def add_revoked_import_task_event(sender=None, request=None, terminated=None, **
 
 @task_postrun.connect()
 def task_finished_handler(sender=None, task_id=None, **kwargs):
-    TaskExecution.objects.filter(task_id=task_id).update(finished_at=datetime.now())
+    TaskExecution.objects.filter(task_id=task_id).update(finished_at=timezone.now())
 
 
 # Delays in seconds before the retries of an import that lost the connection to
@@ -239,7 +240,7 @@ def is_database_connection_lost(error: BaseException) -> bool:
 
 
 @app.task(bind=True, name='import', acks_late=True, reject_on_worker_lost=True)
-def importruns(
+def importruns(  # noqa: PLR0913, PLR0917
     self,
     requesting_host,
     job_id,
@@ -248,6 +249,7 @@ def importruns(
     date_from,
     date_to,
     force,
+    run_id=None,
 ):
     task_id = self.request.id
     os.environ['TASK_ID'] = task_id
@@ -287,7 +289,12 @@ def importruns(
         logger.info(f'[FROM]: {date_from or ""}')
         logger.info(f'[TO]:   {date_to or ""}')
         logger.info(f'[URL]:  {run_source_url}')
-        logger.info(f'[RUN]:  curl {query_url}')
+        if run_id is None:
+            logger.info(f'[RUN]:  curl {query_url}')
+        else:
+            # The API cannot import a run by its ID, so no command repeating
+            # the import is given
+            logger.info(f'[RUN ID]: {run_id}')
 
         import_run(
             job_id=job_id,
@@ -325,6 +332,7 @@ def importruns(
                 )
             ),
             force=force,
+            run_id=run_id,
         )
 
         return task_id

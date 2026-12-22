@@ -28,7 +28,12 @@ def extract_logs_base(run_source_url, project_id):
     return None, None
 
 
-def identify_run(key_metas):
+def identify_run(key_metas, known_run_id=None):
+    """
+    Return the ID of the run having the given key metas. Several runs may have
+    them, e.g. if fewer key metas are configured since their imports, and then
+    the known run is returned if it is among them.
+    """
     run_id_sets = []
 
     for key_meta in key_metas:
@@ -54,6 +59,8 @@ def identify_run(key_metas):
 
     if not run:
         return None
+    if known_run_id in run:
+        return known_run_id
     return run.pop()
 
 
