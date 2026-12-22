@@ -9,7 +9,6 @@ from django.shortcuts import get_object_or_404
 
 from bublik.core.config.services import ConfigServices
 from bublik.core.queries import get_or_none
-from bublik.core.run.tests_organization import get_run_root
 from bublik.data import models
 from bublik.data.models import GlobalConfigs
 
@@ -18,53 +17,68 @@ NUMBER_PATTERN = re.compile(r'[0-9]+')
 COMMIT_HASH_PATTERN = re.compile(r'[0-9a-fA-F]{7,40}')
 
 
-def get_sources(result, source=None):
+def find_sources(result):
     """
     Param @result can be either TestIterationResult object or ID
     of a run itself or any test result.
 
-    Returns run's source link.
+    Returns run's source link, or None if there is no such run or it has none.
+    Errors, e.g. a lost database connection, are raised.
+    """
+
+    if not isinstance(result, models.TestIterationResult):
+        result = (
+            models.TestIterationResult.objects.select_related('test_run')
+            .filter(id=result)
+            .first()
+        )
+        if result is None:
+            return None
+    run = result.test_run or result
+
+    log = run.meta_results.filter(meta__type='log').order_by('id').last()
+
+    if not log:
+        # Backward compatibility for bug 11190.
+        main_package = get_or_none(
+            models.TestIterationResult.objects,
+            test_run=run,
+            parent_package__isnull=True,
+        )
+        if main_package:
+            log = main_package.meta_results.filter(meta__type='log').order_by('id').last()
+
+    if log and log.reference:
+        project_id = run.project.id
+        references_logs_bases = ConfigServices.getattr_from_global(
+            GlobalConfigs.REFERENCES.name,
+            'LOGS_BASES',
+            project_id,
+        )
+        log_base = next(
+            (
+                ref_lb['uri'][-1]
+                for ref_lb in references_logs_bases
+                if ref_lb['name'] == log.reference.name and ref_lb['uri']
+            ),
+            log.reference.uri,
+        )
+        source_tail = log.meta.value
+        if log_base.endswith('/') or source_tail.startswith('/'):
+            return f'{log_base.rstrip("/")}/{source_tail.lstrip("/")}'
+        return log_base + source_tail
+
+    return None
+
+
+def get_sources(result, source=None):
+    """
+    Returns run's source link, as find_sources() does, but takes errors for
+    no source found.
     """
 
     try:
-        run = get_run_root(result)
-        if not run:
-            return None
-
-        log = run.meta_results.filter(meta__type='log').order_by('id').last()
-
-        if not log:
-            # Backward compatibility for bug 11190.
-            main_package = get_or_none(
-                models.TestIterationResult.objects,
-                test_run=run,
-                parent_package__isnull=True,
-            )
-            if main_package:
-                log = main_package.meta_results.filter(meta__type='log').order_by('id').last()
-
-        if log and log.reference:
-            project_id = run.project.id
-            references_logs_bases = ConfigServices.getattr_from_global(
-                GlobalConfigs.REFERENCES.name,
-                'LOGS_BASES',
-                project_id,
-            )
-            log_base = next(
-                (
-                    ref_lb['uri'][-1]
-                    for ref_lb in references_logs_bases
-                    if ref_lb['name'] == log.reference.name and ref_lb['uri']
-                ),
-                log.reference.uri,
-            )
-            source_tail = log.meta.value
-            if log_base.endswith('/') or source_tail.startswith('/'):
-                return f'{log_base.rstrip("/")}/{source_tail.lstrip("/")}'
-            return log_base + source_tail
-
-        return None
-
+        return find_sources(result)
     except Exception:
         # TODO: Should be writen to a runtime debug logger
         return None
