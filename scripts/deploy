@@ -292,6 +292,11 @@ function handle_side_servers() {
     nginx # web server
   )
 
+  # A restart with a config nginx cannot load would leave it stopped
+  if [[ "$ACTION" == "start" || "$ACTION" == "restart" ]]; then
+    sudo nginx -t || fail "Deploy is stopped: nginx cannot load its config"
+  fi
+
   for service in ${services[*]}; do
     message "sudo ${ACTION}" $service
     sudo systemctl "${ACTION}" $service
