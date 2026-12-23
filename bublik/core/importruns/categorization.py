@@ -9,6 +9,7 @@ from django.core.management import call_command
 
 from bublik.core.cache import ProjectCache
 from bublik.core.importruns import get_or_none
+from bublik.core.importruns.utils import MeasureTime
 from bublik.core.logging import get_task_or_server_logger
 from bublik.core.run.metadata import MetaData
 from bublik.data.models import Meta, MetaCategory, MetaPattern, Project
@@ -64,5 +65,5 @@ def categorize_metas(meta_data: MetaData, project_id) -> None:
 
     # Metas cache must be reloaded after categorization to reflect updated tags,
     # branches, revisions, and labels
-    ProjectCache(project_id).metas.load()
-    logger.info('Update metas cache.')
+    with MeasureTime('updating metas cache'):
+        ProjectCache(project_id).metas.load()
