@@ -234,8 +234,17 @@ fi
 # is imported. It is optional and no kerberos auth will be used
 # if a keytab is not provided.
 
-step "Run Bublik deploy script" &&
-ssh -t "${BUBLIK_USER}@${BUBLIK_HOST}" ./bublik/scripts/deploy "${OPTS[@]}"
+# The sudo rights below are to be purged even if the deploy is stopped
+DEPLOY_RC=0
+if step "Run Bublik deploy script" ; then
+	ssh -t "${BUBLIK_USER}@${BUBLIK_HOST}" ./bublik/scripts/deploy "${OPTS[@]}" ||
+		DEPLOY_RC=$?
+fi
 
 step "Purge Bublik user sudo rights" &&
 ssh "root@${BUBLIK_HOST}" "rm -f /etc/sudoers.d/\"${BUBLIK_USER}\""
+
+if [ "${DEPLOY_RC}" -ne 0 ] ; then
+	echo "Bublik deploy script failed on ${BUBLIK_HOST}" >&2
+	exit "${DEPLOY_RC}"
+fi
