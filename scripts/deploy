@@ -10,8 +10,6 @@ source "$(dirname $0)/lib"
 
 SERVER_OPTIONS=(
   CONFIG_TO_USE
-  BUBLIK_UI_APP
-  BUBLIK_DOCS_DIST
   KEYTAB
   URL_PREFIX
   BUBLIK_WEB_STATIC_ROOT
@@ -21,6 +19,8 @@ SERVER_OPTIONS=(
   DB_PORT
   DB_USER
   DB_PASSWORD
+  BUBLIK_UI_RELEASES
+  BUBLIK_DOCS_RELEASES
 )
 
 ### Bublik server environment (general.conf) ###
@@ -31,14 +31,21 @@ export URL_PREFIX="/bublik"
 export BUBLIK_HOME="$(readlink -f $(dirname "$0")/../../)"
 export BUBLIK_SRC="$(readlink -f $(dirname "$0")/../)"
 test -d "${BUBLIK_HOME}/bublik-conf" && export BUBLIK_CONF="${BUBLIK_HOME}/bublik-conf"
-export BUBLIK_UI_DIR="${BUBLIK_HOME}/bublik-ui"
-export BUBLIK_DOCS_DIR="${BUBLIK_HOME}/bublik-docs"
+# The UI and the documentation are not built here: the ui_release and
+# docs_release steps download the build of one release.
+export BUBLIK_UI_RELEASES="https://github.com/ts-factory/bublik-ui/releases"
+export BUBLIK_DOCS_RELEASES="https://github.com/ts-factory/bublik-release/releases"
+# Bublik, the UI and the documentation are released under the same tags, so
+# the versions that match this checkout are those of its release tag. Set
+# BUBLIK_UI_VERSION or BUBLIK_DOCS_VERSION in the environment to take another
+# one: a release tag, e.g. vX.Y.Z, or "latest".
+BUBLIK_RELEASE_TAG="$(git -C "${BUBLIK_SRC}" describe --tags --abbrev=0 2>/dev/null || true)"
+export BUBLIK_UI_VERSION="${BUBLIK_UI_VERSION:-${BUBLIK_RELEASE_TAG}}"
+export BUBLIK_DOCS_VERSION="${BUBLIK_DOCS_VERSION:-${BUBLIK_RELEASE_TAG}}"
 
 export DOLLAR="\$"
 export TMPDIR="/tmp"
 export BUBLIK_WEB_STATIC_ROOT="${BUBLIK_HOME}/nginx"
-export BUBLIK_UI_APP="bublik-v2"
-export BUBLIK_DOCS_DIST="ts-factory"
 export TE_BASE="${BUBLIK_HOME}/te/build/inst/default/bin"
 export TEMPLATES_DIR="${BUBLIK_SRC}/templates"
 export ENV_DIR="${BUBLIK_SRC}/.env"
@@ -136,6 +143,8 @@ define_step db_packages              "Install database packages (requires root)"
 define_step general_conf             "Release server options to general.conf"
 define_step create_db                "Create database"
 define_step pip_requirements         "Install requirements"
+define_step ui_release               "Download Bublik UI release"
+define_step docs_release             "Download Bublik documentation release"
 define_step secret_key               "Generate django secret key"
 define_step django_settings          "Create django settings"
 define_step enable_linger            "Enable user service management (requires root)"
@@ -191,9 +200,10 @@ function usage () {
 	cat <<- END_OF_USAGE
 
 	  Usage:
-	    * $(basename $0) [-h help] [-q quite] [-y no-ask] [-c project-config] [-a react-app]
+	    * $(basename $0) [-h help] [-q quite] [-y no-ask] [-c project-config]
 	      [-k keytab] [-p url-prefix] [-s static-dir] [-u user] [-d home] [-F flower-port]
 	      [-N db-name] [-U db-user] [-W db-password] [-H db-host] [-P db-port]
+	      [-B ui-releases-url] [-I docs-releases-url]
 
 	    * $(basename $0) --steps [steps]             |  if you know exactly what to do
 
@@ -211,7 +221,6 @@ function print_help () {
 	    -q                     be quiet and do all steps without asking
 	    -y                     do all steps without asking
 	    -c  project-config     configuration variant to use
-	    -a  react-app          react app in dist/ defining UI-V2 static files
 	    -k  keytab             keytab file for Kerberos auth to get external data
 	    -p  url-prefix         URL prefix for django server
 	    -s  static-dir         where to put static files
@@ -222,7 +231,17 @@ function print_help () {
 	    -W  db-password        password for bublik database
 	    -H  db-host            hostname of bublik database
 	    -P  db-port            bublik database port connection
+	    -B  ui-releases-url    where to download Bublik UI releases from
+	                           (default is ${BUBLIK_UI_RELEASES})
+	    -I  docs-releases-url  where to download Bublik documentation releases from
+	                           (default is ${BUBLIK_DOCS_RELEASES})
 	    --steps  steps         select steps of bublik deploy
+
+	  Environment variables:
+	    BUBLIK_UI_VERSION      release of Bublik UI to download
+	    BUBLIK_DOCS_VERSION    release of Bublik documentation to download
+	                           Either is a release tag or "latest"; the default is
+	                           the release tag of this checkout (${BUBLIK_RELEASE_TAG:-none found})
 	END_OF_HELP
   print_steps_help
 }
@@ -238,6 +257,7 @@ function install_server_packages() {
     nginx
     python3-venv
     postgresql-client
+    curl
     gettext-base
     libdate-manip-perl
     libjson-perl
@@ -490,6 +510,8 @@ function django_settings_handler() {
   step "Create Django settings.py" &&
   if [ ! -e "${BUBLIK_SRC}/bublik/settings.py" ] ||
   step "File settings.py exists. Rewrite?" ; then
+    check_release bublik-ui "${BUBLIK_UI_DIR}" ui_release
+    check_release bublik-docs "${BUBLIK_DOCS_DIR}" docs_release
     expand_env_mv "${TEMPLATES_DIR}/settings.py.template" \
                   "${BUBLIK_SRC}/bublik/settings.py"
   fi
@@ -625,9 +647,53 @@ function seaweedfs_service_handler() {
   }
 }
 
+# Download a release or stop the deploy: the next steps configure the server
+# for the files of the release, so they must not run without them.
+function fetch_release_or_stop() {
+  local name="$1"
+  local releases_url="$2"
+  local directory="$3"
+  local version="$4"
+  local version_variable="$5"
+
+  test -n "${version}" ||
+    fail "Deploy is stopped: ${BUBLIK_SRC} has no release tag," \
+         "set ${version_variable} to the release of ${name} to download"
+  "${SCRIPTS_DIR}/fetch_release" "${name}" "${releases_url}" \
+                                 "${directory}" "${version}" ||
+    fail "Deploy is stopped: no ${name} ${version} from ${releases_url}." \
+         "Set ${version_variable} to download another release"
+}
+
+# Do not switch a server from a Git clone that works to a release that is not
+# there, e.g. when the release steps were not selected.
+function check_release() {
+  local name="$1"
+  local directory="$2"
+  local release_step="$3"
+
+  if [ -d "${BUBLIK_HOME}/${name}/dist" ] && [ ! -f "${directory}/index.html" ] ; then
+    fail "Deploy is stopped: ${name} is not in ${directory}," \
+         "run the ${release_step} step first"
+  fi
+}
+
+function ui_release_handler() {
+  step "Download Bublik UI ${BUBLIK_UI_VERSION} release to ${BUBLIK_UI_DIR}" &&
+  fetch_release_or_stop bublik-ui "${BUBLIK_UI_RELEASES}" "${BUBLIK_UI_DIR}" \
+                        "${BUBLIK_UI_VERSION}" BUBLIK_UI_VERSION
+}
+
+function docs_release_handler() {
+  step "Download Bublik documentation ${BUBLIK_DOCS_VERSION} release to ${BUBLIK_DOCS_DIR}" &&
+  fetch_release_or_stop bublik-docs "${BUBLIK_DOCS_RELEASES}" "${BUBLIK_DOCS_DIR}" \
+                        "${BUBLIK_DOCS_VERSION}" BUBLIK_DOCS_VERSION
+}
+
 function nginx_conf_handler() {
   step "Create Nginx configs (requires root)" &&
   if [ -n "${BUBLIK_WEB_STATIC}" ] && [ -n "${BUBLIK_WEB_STATIC_ROOT}" ] ; then
+    check_release bublik-ui "${BUBLIK_UI_DIR}" ui_release
     create_bublik_dir "${BUBLIK_WEB_STATIC_ROOT}" "${BUBLIK_WEB_STATIC}"
     sudo_expand_env_mv "${TEMPLATES_DIR}/nginx.bublik.template" \
                        /etc/nginx/sites-available/bublik
@@ -746,12 +812,10 @@ while [[ $# -gt 0 ]] ; do
       ;;
 
     # Apply server options. It is a separate block to check subcommand combinatons
-    -c | -a | -k | -p | -s | -u | -F | -N | -U | -W | -H | -P | -D)
+    -c | -k | -p | -s | -u | -F | -N | -U | -W | -H | -P | -B | -I)
       SERVER_OPTIONS_PROVIDED=true
       case $1 in
         -c) export CONFIG_TO_USE="$2" ;;
-        -a) export BUBLIK_UI_APP="$2" ;;
-        -D) export BUBLIK_DOCS_DIST="$2" ;;
         -k) export KEYTAB="$(realpath ${2})" ;;
         -p) export URL_PREFIX="$(echo "/$2" | tr -s /)" ;;
         -s) export BUBLIK_WEB_STATIC_ROOT="$(realpath $2)" ;;
@@ -762,6 +826,8 @@ while [[ $# -gt 0 ]] ; do
         -W) export DB_PASSWORD="$2" ;;
         -H) export DB_HOST="$2" ;;
         -P) export DB_PORT="$2" ;;
+        -B) export BUBLIK_UI_RELEASES="$2" ;;
+        -I) export BUBLIK_DOCS_RELEASES="$2" ;;
         *) usage "Unknown server option: $1." ;;
       esac
       shift 2
@@ -818,6 +884,12 @@ fi
 
 # Export server options
 source "$(dirname $0)/exports"
+
+# Not kept in general.conf: on a server deployed before the releases it names
+# the Git clones of the UI and the documentation there. They are left alone, as
+# the server works from them until it is restarted with the new configs.
+export BUBLIK_UI_DIR="${BUBLIK_HOME}/releases/bublik-ui"
+export BUBLIK_DOCS_DIR="${BUBLIK_HOME}/releases/bublik-docs"
 
 # Service paths are normally released to general.conf by
 # set_vars_dependent_on_options(), which only runs when server options are
