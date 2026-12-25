@@ -222,6 +222,13 @@ IMPORT_RETRY_DELAYS = (60, 120, 240)
 # SQLSTATE codes of the database server shutting down or starting up
 DATABASE_SHUTDOWN_CODES = ('57P01', '57P02', '57P03')
 
+# Delays in seconds before the retries of an import the database aborted
+# for running into another one, e.g. both waiting on an object the other made
+CONFLICT_RETRY_DELAYS = (5, 15, 45)
+
+# SQLSTATE codes of a deadlock and of a serialization failure
+TRANSACTION_CONFLICT_CODES = ('40P01', '40001')
+
 
 def is_database_connection_lost(error: BaseException) -> bool:
     """Whether the error, or one it was raised from, is a lost database connection."""
@@ -234,6 +241,17 @@ def is_database_connection_lost(error: BaseException) -> bool:
             cause = error.__cause__
             code = getattr(cause, 'pgcode', None) or getattr(cause, 'sqlstate', None)
             return code is None or code.startswith('08') or code in DATABASE_SHUTDOWN_CODES
+        error = error.__cause__ or error.__context__
+    return False
+
+
+def is_transaction_conflict(error: BaseException) -> bool:
+    """Whether the database aborted the transaction for running into another one."""
+    while error is not None:
+        if isinstance(error, OperationalError):
+            cause = error.__cause__
+            code = getattr(cause, 'pgcode', None) or getattr(cause, 'sqlstate', None)
+            return code in TRANSACTION_CONFLICT_CODES
         error = error.__cause__ or error.__context__
     return False
 
@@ -333,11 +351,20 @@ def importruns(
         raise
 
     except Exception as e:
-        # The import is done in a transaction, so it can be done again
+        # The import is done in a transaction, so it can be done again. If it
+        # failed after the transaction, the next attempt does what was left.
         if is_database_connection_lost(e) and self.request.retries < len(IMPORT_RETRY_DELAYS):
             delay = IMPORT_RETRY_DELAYS[self.request.retries]
             logger.warning(
                 f'Importruns lost the connection to the database, retrying in {delay} seconds',
+            )
+            retrying = True
+            raise self.retry(exc=e, countdown=delay) from e
+        if is_transaction_conflict(e) and self.request.retries < len(CONFLICT_RETRY_DELAYS):
+            delay = CONFLICT_RETRY_DELAYS[self.request.retries]
+            logger.warning(
+                'Importruns ran into another import in the database, '
+                f'retrying in {delay} seconds',
             )
             retrying = True
             raise self.retry(exc=e, countdown=delay) from e

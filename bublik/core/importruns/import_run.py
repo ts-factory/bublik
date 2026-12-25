@@ -32,7 +32,7 @@ from bublik.core.importruns.utils import MeasureTime, describe_schema_error, run
 from bublik.core.logging import get_task_or_server_logger
 from bublik.core.run.actions import prepare_cache_for_completed_run
 from bublik.core.run.metadata import MetaData
-from bublik.core.run.objects import add_import_id, add_run_log
+from bublik.core.run.objects import add_import_id, add_run_log, has_import_id
 from bublik.core.url import save_url_to_dir
 from bublik.core.utils import create_event, get_import_job_task
 from bublik.data.models import EventLog, GlobalConfigs, JobTaskExecutionResult, Project
@@ -309,7 +309,12 @@ def import_run(  # noqa: C901
             task_execution__task_id=task_id,
         ).update(run_id=run.id)
 
-        if not created:
+        # A task is attempted again after some failures (see the importruns
+        # task). If it failed after the transaction above, its next attempt
+        # finds the run imported, by the task itself, and is to do the rest.
+        if not created and task_id and has_import_id(run, task_id):
+            logger.info('the run was imported by an earlier attempt, finishing its import')
+        elif not created:
             msg = f'run already exists -- run_id={run.id}'
             raise RunAlreadyExistsError(
                 message=msg,
