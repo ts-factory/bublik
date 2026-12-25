@@ -87,6 +87,17 @@ SEAWEEDFS_DATA_DIR="${SEAWEEDFS_DATA_DIR}"
 SEAWEEDFS_S3_PORT="${SEAWEEDFS_S3_PORT}"
 SEAWEEDFS_SERVICE_PATH="${SEAWEEDFS_SERVICE_PATH}"
 
+# Live logs: raw logs of test runs in flight, published by TE's te_live_publish
+LIVE_LOGS_ENABLED="${LIVE_LOGS_ENABLED}"
+LIVE_LOGS_DIR="${LIVE_LOGS_DIR}"
+LIVE_LOGS_CHUNK_MAX="${LIVE_LOGS_CHUNK_MAX}"
+# Live log uploads nginx passes on at once, for all publishers together
+LIVE_LOGS_UPLOAD_CONNECTIONS="${LIVE_LOGS_UPLOAD_CONNECTIONS}"
+# The celery queue of their imports and how many run at once, in a worker of
+# their own that runcelery starts; with no queue, they wait behind final imports
+LIVE_LOGS_IMPORT_QUEUE="${LIVE_LOGS_IMPORT_QUEUE}"
+LIVE_LOGS_IMPORT_WORKERS="${LIVE_LOGS_IMPORT_WORKERS}"
+
 # S3 backend -- any S3-compatible endpoint (defaults to the bundled SeaweedFS above)
 S3_ENDPOINT_URL="${S3_ENDPOINT_URL}"
 S3_PUBLIC_ENDPOINT_URL="${S3_PUBLIC_ENDPOINT_URL}"

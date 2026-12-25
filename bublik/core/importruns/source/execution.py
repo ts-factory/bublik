@@ -12,6 +12,7 @@ from bublik.core.importruns.live.plan_tracking import PlanItem
 from bublik.core.importruns.milog import HandlerArtifacts
 from bublik.core.importruns.stats import collect_import_stats, counted
 from bublik.core.importruns.utils import MeasureTime
+from bublik.core.live_logs.sweep import hand_over
 from bublik.core.logging import get_task_or_server_logger
 from bublik.core.run.objects import (
     add_iteration,
@@ -29,6 +30,7 @@ from bublik.core.run.objects import (
     set_run_count,
     set_run_import_mode,
 )
+from bublik.core.run.plan import drop_plan, save_imported_plan
 from bublik.data.models import TestIterationResult
 
 
@@ -234,6 +236,13 @@ def incremental_import(run_log, project_id, meta_data, run_completed, force):
                 logger.info('this is a re-import of an already imported run')
                 del_blank_iteration_results(run_id)
             logger.info(f'the run will be fully added, finish timestamp - {run_finish}')
+        if was_online:
+            # The final logs of a live run: once they are in, its live logs
+            # spool goes (if it is mounted here; else the spool's sweep
+            # sees the run is no longer live and deletes it).
+            transaction.on_commit(lambda: hand_over(run_id))
+            # A live run has its project among its metas, which are kept
+            meta_data.add_project_meta()
     else:
         run_data = {'test_run': None, 'start': run_start}
         if run_completed:
@@ -289,6 +298,11 @@ def incremental_import(run_log, project_id, meta_data, run_completed, force):
         )
     else:
         logger.info('there is no iterations in this run. Skip handling.')
+
+    if run_completed:
+        drop_plan(run.id)
+    elif run_log.get('plan'):
+        save_imported_plan(run, run_log)
 
     tags = run_log.get('tags', [])
     add_tags(run, tags)

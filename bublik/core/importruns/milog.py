@@ -8,6 +8,7 @@ from typing import ClassVar
 from django.db import DatabaseError, InterfaceError
 
 from bublik.core.exceptions import ImportrunsError
+from bublik.core.hash_system import get_or_create_hashed_locked
 from bublik.core.importruns.stats import counted, timed
 from bublik.core.logging import get_task_or_server_logger
 from bublik.core.shortcuts import serialize
@@ -168,8 +169,9 @@ class EntryLevel(InstanceLevel, Saver):
 
     @counted('meas_obj')
     def get_measurement(self):
-        measure_serializer = serialize(MeasurementSerializer, {'metas': self.metas})
-        measurement, _ = measure_serializer.get_or_create()
+        measurement, _ = get_or_create_hashed_locked(
+            MeasurementSerializer, {'metas': self.metas}
+        )
         return measurement
 
     def save(self, test_iter_result):
@@ -227,8 +229,7 @@ class ViewValueLevel(InstanceLevel, Saver):
             msg = f'More than one result found for {self.parent} for {view_type}'
             raise ValueError(msg)
 
-        view_serializer = serialize(ViewSerializer, {'metas': self.metas})
-        view, _ = view_serializer.get_or_create()
+        view, _ = get_or_create_hashed_locked(ViewSerializer, {'metas': self.metas})
 
         ChartView.objects.get_or_create(
             view=view,

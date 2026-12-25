@@ -1,11 +1,23 @@
 # Copy this file to /etc/nginx/sites-available/bublik
 # sudo ln -s /etc/nginx/sites-available/bublik /etc/nginx/sites-enabled
 
+# Live log uploads at once, for all publishers together. The key is the same for
+# all of them, and not empty: requests with an empty key are not limited.
+limit_conn_zone ${DOLLAR}server_port zone=live_uploads:1m;
+
 server {
     listen 80;
     server_name 0.0.0.0;
     large_client_header_buffers 16 5120k;
-    
+
+    # API answers are JSON, and nginx compresses only HTML by default.
+    gzip on;
+    gzip_vary on;
+    gzip_proxied any;
+    gzip_comp_level 5;
+    gzip_min_length 1024;
+    gzip_types text/plain text/css application/json application/javascript image/svg+xml;
+
     location = $URL_PREFIX/favicon.ico { access_log off; log_not_found off; }
     location $URL_PREFIX/static/ {
         alias $BUBLIK_WEB_STATIC/static/;
@@ -21,6 +33,33 @@ server {
         proxy_cache off;
         proxy_read_timeout 86400s;
         proxy_send_timeout 86400s;
+    }
+
+    # Live log uploads (TE's te_live_publish): passed on as they arrive rather
+    # than spooled to disk first, up to LIVE_LOGS_CHUNK_MAX (general.conf),
+    # Bublik's own limit; uploads are gzip-compressed, so they come in smaller.
+    location ^~ $URL_PREFIX/api/v2/importruns/live/ {
+        include proxy_params;
+        proxy_pass http://$BUBLIK_BIND_GUNICORN;
+        proxy_http_version 1.1;
+        proxy_request_buffering off;
+        proxy_read_timeout 300;
+        proxy_send_timeout 300;
+        client_max_body_size $LIVE_LOGS_CHUNK_MAX;
+        # The rest get 503, which publishers try again after their interval.
+        # Keep the limit below BUBLIK_WORKERS (general.conf), so that uploads
+        # never take every gunicorn worker from the UI.
+        limit_conn live_uploads $LIVE_LOGS_UPLOAD_CONNECTIONS;
+        limit_conn_status 503;
+        limit_conn_log_level warn;
+    }
+
+    # Log pages of runs in flight are made on request, in up to six steps of
+    # at most LIVE_LOGS_GENERATION_TIMEOUT (600 s by default) each.
+    location ^~ $URL_PREFIX/api/v2/logs/live/ {
+        include proxy_params;
+        proxy_pass http://$BUBLIK_BIND_GUNICORN;
+        proxy_read_timeout 3600;
     }
 
     location $URL_PREFIX/ {

@@ -76,7 +76,7 @@ def tree_representation(result):
                 MetaResult.objects.filter(result__id=OuterRef('id'), meta__in=skipped_meta_ids),
             ),
         )
-        .values('id', 'start', 'name', 'entity', 'parent_id', 'has_error', 'skipped')
+        .values('id', 'start', 'finish', 'name', 'entity', 'parent_id', 'has_error', 'skipped')
         .order_by('id')
     )
 

@@ -33,7 +33,9 @@ from bublik.core.run.dto import (
 )
 from bublik.core.run.external_links import get_sources
 from bublik.core.run.filter_expression import filter_by_expression
+from bublik.core.run.plan import pending_of_run
 from bublik.core.run.stats import (
+    add_planned_stats,
     generate_all_run_details,
     generate_runs_details,
     get_nok_results_distribution,
@@ -123,7 +125,11 @@ class RunService:
         Returns:
             RunStatsResult with run statistics or None if stats are unavailable
         """
-        return get_run_stats_detailed_with_comments(run_id, requirements)
+        stats = get_run_stats_detailed_with_comments(run_id, requirements)
+        if stats is not None and not requirements:
+            # What is yet to run has no requirements to filter it by.
+            add_planned_stats(stats, pending_of_run(int(run_id)))
+        return stats
 
     @staticmethod
     def get_run_source(run_id: int) -> str:

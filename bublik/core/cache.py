@@ -23,7 +23,9 @@ class RunCache:
 
     It's possible to create RunCache object using TestIterationResult object or
     its ID using: by_obj() or by_id() class methods respectively.
-    Until there is no cache validation incomplete run's data aren't cached.
+    Until there is no cache validation incomplete run's data aren't cached, but
+    for the stats: everyone looking at a run still going asks for them every few
+    seconds, so one answer is given to all who ask within LIVE_TIMEOUT.
 
     Usage example:
         cache = RunCache.by_id(run_id, 'stats')
@@ -42,6 +44,8 @@ class RunCache:
     }
     KEYS_EARLY_CACHE: ClassVar[set] = {'livelog'}
     KEYS_TMP_CACHE: ClassVar[set] = {'tree'}
+    KEYS_LIVE_CACHE: ClassVar[set] = {'stats', 'stats_sum'}
+    LIVE_TIMEOUT = 3
     KEYS_CLASSIFICATION_AFFECTED: ClassVar[set] = {
         'stats',
         'stats_sum',
@@ -81,6 +85,8 @@ class RunCache:
             timeout = 60 * 20
         if self.run.finish or self.data_key in self.KEYS_EARLY_CACHE:
             self._data = caches['run'].set(self.key, data, timeout)
+        elif self.data_key in self.KEYS_LIVE_CACHE:
+            self._data = caches['run'].set(self.key, data, self.LIVE_TIMEOUT)
 
     @data.deleter
     def data(self):
