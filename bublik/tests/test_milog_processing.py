@@ -1,20 +1,25 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2016-2023 OKTET Labs Ltd. All rights reserved.
 
+from unittest.mock import patch
+
 from django.test import TestCase
 
 from bublik.core.importruns.milog import HandlerArtifacts
+from bublik.core.queries import get_first_or_create
+from bublik.core.shortcuts import serialize
 from bublik.data.models import (
     ChartView,
     Measurement,
     MeasurementResult,
     MeasurementResultList,
+    View,
 )
-from bublik.tests.fake_generator import gen_test_iteration_result_simple
-
-
-def entry(value, aggr='single'):
-    return {'aggr': aggr, 'value': value, 'base_units': '', 'multiplier': '1'}
+from bublik.tests.fake_generator import (
+    gen_mi_entry,
+    gen_test_iteration_result_simple,
+    repeat_measurement_rows,
+)
 
 
 def result(n, entries):
@@ -35,9 +40,9 @@ class MiLogHandleTest(TestCase):
             'tool': 'mytool',
             'keys': {'foo': 'bar'},
             'results': [
-                result(1, [entry(1), entry(2)]),
-                result(2, [entry(3), entry(4)]),
-                result(3, [entry(5, aggr='max')]),
+                result(1, [gen_mi_entry(1), gen_mi_entry(2)]),
+                result(2, [gen_mi_entry(3), gen_mi_entry(4)]),
+                result(3, [gen_mi_entry(5, aggr='max')]),
             ],
             'views': [
                 {
@@ -117,6 +122,57 @@ class MiLogHandleTest(TestCase):
         assert self.chart_views('graph4', 'P') == [self.measurement(3).id]
 
 
+class MiLogRepeatedRowsTest(TestCase):
+    """An item has repeated rows, as left by the imports of earlier versions."""
+
+    def setUp(self):
+        self.result = gen_test_iteration_result_simple('2077.01.01')
+        self._handle(1, 2, 3)
+        repeat_measurement_rows(self.result)
+
+    def _handle(self, *values):
+        mi_log = {
+            'type': 'measurement',
+            'version': '1',
+            'tool': 'mytool',
+            'results': [
+                result(1, [gen_mi_entry(value) for value in values[:-1]]),
+                result(2, [gen_mi_entry(values[-1], aggr='max')]),
+            ],
+            'views': [
+                {
+                    'name': 'graph1',
+                    'type': 'point',
+                    'value': {'name': 'name2', 'type': 'type2', 'aggr': 'max'},
+                },
+            ],
+        }
+        HandlerArtifacts(self.result).handle_mi_artifact(mi_log)
+
+    def _values(self, model):
+        return list(
+            model.objects.filter(result=self.result)
+            .order_by('id')
+            .values_list('value', flat=True),
+        )
+
+    def _views(self):
+        return set(ChartView.objects.filter(result=self.result).values_list('id', flat=True))
+
+    def test_row_with_empty_list_is_found(self):
+        row = MeasurementResultList.objects.filter(result=self.result).first()
+        row.value = []
+        row.save()
+        assert get_first_or_create(MeasurementResultList.objects, id=row.id) == (row, False)
+
+    def test_first_of_repeated_rows_is_updated(self):
+        views = self._views()
+        self._handle(4, 5, 6)
+        assert self._values(MeasurementResultList) == [[4, 5], [1, 2]]
+        assert self._values(MeasurementResult) == [6, 3]
+        assert self._views() == views
+
+
 class MiLogUndefinedValueTest(TestCase):
     def setUp(self):
         self.result = gen_test_iteration_result_simple('2077.01.01')
@@ -125,8 +181,8 @@ class MiLogUndefinedValueTest(TestCase):
             'version': '1',
             'tool': 'mytool',
             'results': [
-                result(1, [entry(1), entry(None), entry(3)]),
-                result(2, [entry(None, aggr='max')]),
+                result(1, [gen_mi_entry(1), gen_mi_entry(None), gen_mi_entry(3)]),
+                result(2, [gen_mi_entry(None, aggr='max')]),
             ],
             'views': [
                 {
@@ -160,3 +216,40 @@ class MiLogUndefinedValueTest(TestCase):
         assert list(chart_views.values_list('measurement', flat=True)) == [
             self.measurement(2).id,
         ]
+
+
+class MiLogFailedMetaTest(TestCase):
+    def setUp(self):
+        self.result = gen_test_iteration_result_simple('2077.01.01')
+        self.mi_log = {
+            'type': 'measurement',
+            'version': '1',
+            'tool': 'mytool',
+            'results': [result(1, [gen_mi_entry(1, aggr='max')])],
+            'views': [
+                {
+                    'name': 'graph1',
+                    'type': 'point',
+                    'value': {'name': 'name1', 'type': 'type1', 'aggr': 'max'},
+                },
+            ],
+        }
+
+    def handle_failing_on(self, meta_type):
+        def failing_serialize(serializer_class, data, **kwargs):
+            if data.get('type') == meta_type:
+                msg = 'failed to add a meta'
+                raise ValueError(msg)
+            return serialize(serializer_class, data, **kwargs)
+
+        with patch('bublik.data.serializers.measurement.serialize', failing_serialize):
+            HandlerArtifacts(self.result).handle_mi_artifact(self.mi_log)
+
+    def test_measurement_is_not_left_without_some_of_its_metas(self):
+        self.handle_failing_on('measurement_subject')
+        assert not Measurement.objects.exists()
+
+    def test_view_is_not_left_without_some_of_its_metas(self):
+        self.handle_failing_on('measurement_view')
+        assert Measurement.objects.exists()
+        assert not View.objects.exists()

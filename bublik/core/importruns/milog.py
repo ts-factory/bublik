@@ -8,22 +8,29 @@ from typing import ClassVar
 from django.db import DatabaseError, InterfaceError
 
 from bublik.core.exceptions import ImportrunsError
-from bublik.core.importruns.stats import counted, timed
+from bublik.core.importruns.stats import counted, current_stats, timed
 from bublik.core.logging import get_task_or_server_logger
+from bublik.core.queries import get_first_or_create
+from bublik.core.run.objects import add_meta_result
 from bublik.core.shortcuts import serialize
 from bublik.data.models import (
     ChartView,
     ChartViewType,
     Measurement,
+    MeasurementResult,
+    MeasurementResultList,
     Meta,
 )
 from bublik.data.serializers import (
     MeasurementResultListSerializer,
     MeasurementResultSerializer,
     MeasurementSerializer,
-    MetaResultSerializer,
     ViewSerializer,
 )
+
+
+# The models of the measurement data of an item
+ITEM_MEASUREMENT_MODELS = (MeasurementResult, MeasurementResultList, ChartView)
 
 
 class Saver:
@@ -199,7 +206,8 @@ class EntryLevel(InstanceLevel, Saver):
             if measurement not in self.single_measurements:
                 self.single_measurements.append(measurement)
         mmr_serializer.is_valid(raise_exception=True)
-        mmr_serializer.get_or_create()
+        mmr, _ = mmr_serializer.get_or_create()
+        return mmr
 
 
 class ViewLevel(InstanceLevel):
@@ -230,12 +238,14 @@ class ViewValueLevel(InstanceLevel, Saver):
         view_serializer = serialize(ViewSerializer, {'metas': self.metas})
         view, _ = view_serializer.get_or_create()
 
-        ChartView.objects.get_or_create(
+        chart_view, _ = get_first_or_create(
+            ChartView.objects,
             view=view,
             measurement=self.find_measurement,
             result=test_iter_result,
             type=ChartViewType.conv(view_type),
         )
+        return chart_view
 
 
 class ViewAxisXLevel(ViewValueLevel):
@@ -251,7 +261,7 @@ class ViewAxisXLevel(ViewValueLevel):
                     self.find_measurement = m
                     self.list_measurements_copy.remove(m)
 
-        ViewValueLevel.save(
+        return ViewValueLevel.save(
             self,
             test_iter_result,
             'axis_x',
@@ -278,7 +288,7 @@ class ViewAxisYLevel(ViewValueLevel):
                     self.find_measurement = m
                     self.find_measurement_count += 1
 
-        ViewValueLevel.save(self, test_iter_result, 'axis_y')
+        return ViewValueLevel.save(self, test_iter_result, 'axis_y')
 
 
 class ViewPointLevel(ViewValueLevel):
@@ -290,12 +300,16 @@ class ViewPointLevel(ViewValueLevel):
                 self.find_measurement = m
                 self.find_measurement_count += 1
 
-        ViewValueLevel.save(self, test_iter_result, 'point')
+        return ViewValueLevel.save(self, test_iter_result, 'point')
 
 
 class HandlerArtifacts:
     def __init__(self, test_iter_result):
         self.test_iter_result = test_iter_result
+        # The measurement results and chart views saved by this handler
+        self.saved = []
+        # Whether some of the measurements or charts failed to be saved
+        self.failed = False
 
     def handle(self, artifacts):
         #
@@ -310,16 +324,10 @@ class HandlerArtifacts:
                 self.handle_artifact(artifact)
 
     def handle_artifact(self, artifact):
-        m_data = {'type': 'artifact', 'value': artifact}
-        mr_serializer = serialize(
-            MetaResultSerializer,
-            {'meta': m_data, 'result': self.test_iter_result.id},
+        add_meta_result(
+            m_data={'type': 'artifact', 'value': artifact},
+            mr_data={'result': self.test_iter_result},
         )
-        mr_serializer.get_or_create()
-
-    def handle_artifacts(self, artifacts):
-        for artifact in artifacts:
-            self.handle_artifact(artifact)
 
     def handle_views(self, views):
         logger = get_task_or_server_logger()
@@ -340,22 +348,23 @@ class HandlerArtifacts:
                 viewlvl = ViewLevel(view)
                 if view_type == 'point':
                     point_lvl = ViewPointLevel(value, viewlvl)
-                    point_lvl.save(self.test_iter_result)
+                    self.saved.append(point_lvl.save(self.test_iter_result))
                 else:
                     axis_x_lvl = ViewAxisXLevel(axis_x, viewlvl)
                     Saver.list_measurements_copy = Saver.list_measurements.copy()
-                    axis_x_lvl.save(self.test_iter_result)
+                    self.saved.append(axis_x_lvl.save(self.test_iter_result))
                     if axis_y is not None:
                         for y in axis_y:
                             axis_y_lvl = ViewAxisYLevel(y, viewlvl)
-                            axis_y_lvl.save(self.test_iter_result)
+                            self.saved.append(axis_y_lvl.save(self.test_iter_result))
                     else:
                         for y in Saver.list_measurements_copy:
                             axis_y_lvl = ViewAxisYLevel(y, viewlvl)
-                            axis_y_lvl.save(self.test_iter_result)
+                            self.saved.append(axis_y_lvl.save(self.test_iter_result))
         except (DatabaseError, InterfaceError):
             raise
         except Exception as e:
+            self.failed = True
             logger.error(e)
             logger.error('Failed to process views')
 
@@ -390,11 +399,13 @@ class HandlerArtifacts:
                     entry['value'] = values
                     try:
                         entrylvl = EntryLevel(entry, serial, resultlvl)
-                        entrylvl.save(self.test_iter_result)
+                        self.saved.append(entrylvl.save(self.test_iter_result))
                     except KeyError as ke:
+                        self.failed = True
                         ke = str(ke).replace("'", '')
                         logger.error(f'invalid MI log format: {ke}')
                     except ValueError as ve:
+                        self.failed = True
                         ve = str(ve).replace("'", '')
                         logger.warning(f'{ve}. Check your MI logs.')
 
@@ -404,6 +415,7 @@ class HandlerArtifacts:
         except (DatabaseError, InterfaceError):
             raise
         except Exception as e:
+            self.failed = True
             e = str(e).replace("'", '')
             logger.error(
                 f'invalid MI log format: {e}. Handling of the current MI log is completed '
@@ -416,3 +428,42 @@ class HandlerArtifacts:
     def handle_mi_artifacts(self, artifacts):
         for artifact in artifacts:
             self.handle_mi_artifact(artifact)
+
+    def replace_mi_artifacts(self, artifacts):
+        """
+        Make the measurement results and chart views of the iteration result the
+        ones of the given MI artifacts. The ones that the artifacts still give are
+        left as they are, as most items of a run imported again have not changed
+        since, and the others are removed, along with repeated rows. If some of them
+        fail to be saved, the ones saved before are all kept, as they may be the ones
+        that failed.
+        """
+        self.handle_mi_artifacts(artifacts)
+        if self.failed:
+            logger = get_task_or_server_logger()
+            logger.warning(
+                'some measurements or charts of the test iteration result failed to '
+                'be saved, so the ones saved before are kept',
+            )
+            return
+
+        for model in ITEM_MEASUREMENT_MODELS:
+            saved_ids = [obj.id for obj in self.saved if isinstance(obj, model)]
+            deleted, _ = (
+                model.objects.filter(result=self.test_iter_result)
+                .exclude(id__in=saved_ids)
+                .delete()
+            )
+            current_stats().incr('deleted_meas_res_obj', deleted)
+
+
+def results_with_measurements(run):
+    """The IDs of the results of a run having measurement results or chart views."""
+    ids = set()
+    for model in ITEM_MEASUREMENT_MODELS:
+        ids.update(
+            model.objects.filter(result__test_run=run)
+            .values_list('result_id', flat=True)
+            .distinct(),
+        )
+    return ids

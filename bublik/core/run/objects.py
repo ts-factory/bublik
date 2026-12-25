@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2016-2023 OKTET Labs Ltd. All rights reserved.
 
-from collections import Counter
-
 from django.core.exceptions import MultipleObjectsReturned, ObjectDoesNotExist
-from django.db.models import Count
+from django.db.models import Count, Exists, OuterRef, Q
 
 from bublik.core.config.services import ConfigServices
 from bublik.core.exceptions import ImportrunsError
@@ -30,6 +28,14 @@ from bublik.data.serializers import (
     MetaSerializer,
     TestArgumentSerializer,
 )
+
+
+# The test iteration number of the items that the live import makes up for lost
+# events (blank ones)
+BLANK_ITEM_TIN = -2
+
+# The obtained result of the items that the live import has not got the results of
+LOST_RESULT = 'LOST'
 
 
 def add_test(test_name, result_type, parent_test):
@@ -168,7 +174,8 @@ def add_meta_result(m_data, mr_data):
     meta, created = meta_serializer.get_or_create()
     if created:
         categorize_meta(meta)
-    MetaResult.objects.get_or_create(meta=meta, **mr_data)
+    meta_result, _ = MetaResult.objects.get_or_create(meta=meta, **mr_data)
+    return meta_result
 
 
 def update_or_create_meta_result(m_data, mr_data):
@@ -182,9 +189,8 @@ def update_or_create_meta_result(m_data, mr_data):
 
 
 def clear_meta_result(m_data, mr_data):
-    meta_serializer = serialize(MetaSerializer, m_data)
-    meta, _ = meta_serializer.get_or_create()
-    MetaResult.objects.filter(meta=meta, **mr_data).delete()
+    meta_head = {f'meta__{k}': v for k, v in m_data.items()}
+    MetaResult.objects.filter(**mr_data, **meta_head).delete()
 
 
 @MeasureTime('adding run log')
@@ -199,16 +205,22 @@ def add_run_log(run, source_suffix, logs_base):
     )
 
 
+def tag_metas(tags):
+    """The metas of tags, as (type, name, value, serial) of each."""
+    return [('tag', name, value, 0) for name, value in tags.items()]
+
+
 @MeasureTime('adding tags')
 def add_tags(run, tags):
     if not tags:
         return
 
-    for tag_name, tag_value in tags.items():
-        add_meta_result(
-            m_data={'name': tag_name, 'type': 'tag', 'value': tag_value},
-            mr_data={'result': run},
-        )
+    add_meta_results(run, tag_metas(tags))
+
+
+@MeasureTime('replacing tags')
+def replace_tags(run, tags):
+    replace_meta_results(run, ['tag'], tag_metas(tags))
 
 
 @MeasureTime('adding import ID')
@@ -224,13 +236,6 @@ def set_run_count(run, count_name, count_value):
     update_or_create_meta_result(
         m_data={'name': count_name, 'type': 'count', 'value': str(count_value)},
         mr_data={'result': run},
-    )
-
-
-def set_prologues_counts(iteration, count_name, count_value):
-    update_or_create_meta_result(
-        m_data={'name': count_name, 'type': 'count', 'value': str(count_value)},
-        mr_data={'result': iteration},
     )
 
 
@@ -287,63 +292,69 @@ def set_run_status(run, status_key):
         logger.error('cannot set run status because RUN_STATUS_META is not set')
 
 
-def add_objective(iteration_result, objective):
-    add_meta_result(
-        m_data={'type': 'objective', 'value': objective},
-        mr_data={'result': iteration_result},
-    )
+def obtained_result_metas(result, verdicts=None, err=None):
+    """The metas of an obtained result, as (type, name, value, serial) of each."""
+    metas = [
+        ('verdict', None, verdict, serial) for serial, verdict in enumerate(verdicts or [])
+    ]
+    if result is not None:
+        metas.append(('result', None, result, 0))
+    if err:
+        metas.append(('err', None, err, 0))
+    return metas
 
 
-def add_requirements(iteration_result, requirements):
-    for requirement in requirements:
+def add_meta_results(result, metas):
+    """Add the given metas to a result, each given as (type, name, value, serial)."""
+    return [
         add_meta_result(
-            m_data={'type': 'requirement', 'value': requirement},
-            mr_data={'result': iteration_result},
+            m_data={'name': name, 'type': meta_type, 'value': value},
+            mr_data={'result': result, 'serial': serial},
         )
+        for meta_type, name, value, serial in metas
+    ]
 
 
 def add_obtained_result(iteration_result, result, verdicts=None, err=None):
-    if verdicts is not None:
-        for serial, verdict in enumerate(verdicts):
-            add_meta_result(
-                m_data={'type': 'verdict', 'value': verdict},
-                mr_data={'result': iteration_result, 'serial': serial},
-            )
-
-    if result is not None:
-        add_meta_result(
-            m_data={'type': 'result', 'value': result},
-            mr_data={'result': iteration_result},
-        )
-
-    if err:
-        add_meta_result(
-            m_data={'type': 'err', 'value': err},
-            mr_data={'result': iteration_result},
-        )
+    add_meta_results(iteration_result, obtained_result_metas(result, verdicts, err))
 
 
-def replace_obtained_result(iteration_result, result, verdicts=None, err=None):
+def replace_meta_results(result, meta_types, metas):
     """
-    Make the obtained result, verdicts and error of an iteration result the
-    given ones. They are left as they are if they are already the given ones,
-    as most items of a run imported again have not changed since.
+    Make the metas of the given types of a result the given ones, each given as
+    (type, name, value, serial). Only the ones that differ are added or removed,
+    as most results of a run imported again have not changed since.
     """
-    obtained = [('verdict', verdict, serial) for serial, verdict in enumerate(verdicts or [])]
-    if result is not None:
-        obtained.append(('result', result, 0))
-    if err:
-        obtained.append(('err', err, 0))
+    metas = list(dict.fromkeys(metas))
+    current = {}
+    stale = []
+    for meta_result_id, *meta in MetaResult.objects.filter(
+        result=result,
+        meta__type__in=meta_types,
+    ).values_list('id', 'meta__type', 'meta__name', 'meta__value', 'serial'):
+        if tuple(meta) in current:
+            stale.append(meta_result_id)
+        else:
+            current[tuple(meta)] = meta_result_id
 
-    current = MetaResult.objects.filter(
-        result=iteration_result,
-        meta__type__in=['result', 'verdict', 'err'],
+    added = {
+        meta_result.id
+        for meta_result in add_meta_results(
+            result,
+            [meta for meta in metas if meta not in current],
+        )
+    }
+    # Removed once the new ones are added, so that a meta they still use is not
+    # deleted as unused in between. A new one may still be found among them if
+    # its data is stored in another form.
+    wanted = set(metas)
+    stale.extend(
+        meta_result_id
+        for meta, meta_result_id in current.items()
+        if meta not in wanted and meta_result_id not in added
     )
-    if Counter(current.values_list('meta__type', 'meta__value', 'serial')) == Counter(obtained):
-        return
-
-    current.delete()
-    add_obtained_result(iteration_result, result, verdicts, err)
+    if stale:
+        MetaResult.objects.filter(id__in=stale).delete()
 
 
 def get_expectation(
@@ -412,6 +423,65 @@ def add_expected_result(
     return expectation
 
 
+def get_blank_iteration_results(run):
+    """
+    Get the items of a run that the live import made up for lost events (blank
+    ones) and that no log has filled in.
+
+    At first they were given the test iteration number of sessions and packages,
+    -1, so such ones are told by having no obtained result but LOST, which only
+    the live import gives. The sessions and packages it was interrupted on have it
+    too, until the log of the run gives them their results.
+    """
+    obtained_results = MetaResult.objects.filter(result=OuterRef('pk'), meta__type='result')
+    only_lost = Exists(obtained_results.filter(meta__value=LOST_RESULT)) & ~Exists(
+        obtained_results.exclude(meta__value=LOST_RESULT),
+    )
+    return TestIterationResult.objects.filter(
+        Q(tin=BLANK_ITEM_TIN) | (Q(tin=-1) & only_lost),
+        test_run=run,
+    )
+
+
+def del_blank_results(blank_results):
+    """
+    Remove the blank test iteration results, unless any of them holds results
+    that are not blank, as those would be removed along with them. Return the
+    number of the removed results, or None if they are kept.
+    """
+    blank_ids = list(blank_results.values_list('id', flat=True))
+    if (
+        TestIterationResult.objects.filter(parent_package__in=blank_ids)
+        .exclude(id__in=blank_ids)
+        .exists()
+    ):
+        return None
+
+    TestIterationResult.objects.filter(id__in=blank_ids).delete()
+    return len(blank_ids)
+
+
+def del_unfilled_blank_iteration_results(run):
+    """
+    Remove the items that the live import made up for lost events (blank ones)
+    and that the log of the completed run has not filled in, as the run has no
+    such items.
+    """
+    logger = get_task_or_server_logger()
+
+    deleted = del_blank_results(get_blank_iteration_results(run))
+    if deleted is None:
+        logger.warning(
+            'some blank test iteration results not filled in by the log have children! '
+            'Data may be lost as a result of deletion, deletion is skipped',
+        )
+    elif deleted:
+        logger.info(
+            f'{deleted} blank test iteration results not filled in by the log '
+            'have been deleted',
+        )
+
+
 def del_blank_iteration_results(run_id):
     logger = get_task_or_server_logger()
 
@@ -432,17 +502,10 @@ def del_blank_iteration_results(run_id):
 
     logger.info(f'there are {len(blank_iter_res)} blank test iteration results in the DB')
 
-    # protection against cascading deletion of other test iteration results
-    blank_iter_res_ids = list(blank_iter_res.values_list('id', flat=True))
-    blank_iter_res_children = run_tir.filter(
-        parent_package__in=blank_iter_res_ids,
-        test_run_id__in=blank_iter_res_ids,
-    )
-    if blank_iter_res_children:
+    if del_blank_results(blank_iter_res) is None:
         logger.warning(
             'some blank test iteration results have children! '
             'Data may be lost as a result of deletion, deletion is skipped',
         )
     else:
         logger.info('blank test iteration results have been successfully deleted!')
-        blank_iter_res.delete()

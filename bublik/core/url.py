@@ -46,13 +46,15 @@ def fetch_url(url_str, quiet_404=False):
     return req.text
 
 
-def save_url_to_fd(url_str, fd_out, quiet_404=False):
+def save_url_to_fd(url_str, fd_out, quiet_404=False, raise_on_error=False):
     logger = get_task_or_server_logger()
     try:
         req = get_url(url_str, quiet_404=quiet_404)
         if req is None:
             return False
     except requests.exceptions.HTTPError as e:
+        if raise_on_error:
+            raise URLFetchError(message=f'failed to download the file: {e}') from e
         logger.error(e)
         return False
 
@@ -65,13 +67,23 @@ def save_url_to_fd(url_str, fd_out, quiet_404=False):
     return True
 
 
-def save_url_to_dir(url_base, save_dir, file_name, quiet_404=True):
+def save_url_to_dir(url_base, save_dir, file_name, quiet_404=True, raise_on_error=False):
+    """
+    Save the file at the URL to the directory and return whether it is saved.
+    With raise_on_error, False means that the file does not exist, and
+    URLFetchError is raised if the server fails to give it for another reason.
+    """
     saved = False
     url_str = os.path.join(url_base, file_name)
     file_path = os.path.join(save_dir, file_name)
 
     with open(file_path, 'wb') as fd:
-        saved = save_url_to_fd(url_str, fd, quiet_404=quiet_404)
+        saved = save_url_to_fd(
+            url_str,
+            fd,
+            quiet_404=quiet_404,
+            raise_on_error=raise_on_error,
+        )
 
     if not saved:
         os.unlink(file_path)

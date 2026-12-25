@@ -12,7 +12,13 @@ https://factoryboy.readthedocs.io
 from django.utils import timezone
 
 from bublik.core.argparse import parser_type_date
-from bublik.data.models import Project, TestIterationResult
+from bublik.data.models import (
+    ChartView,
+    MeasurementResult,
+    MeasurementResultList,
+    Project,
+    TestIterationResult,
+)
 
 
 def gen_meta_data(v=0, set_data=None):
@@ -42,3 +48,15 @@ def gen_test_iteration_result_simple(date):
     date = timezone.make_aware(parser_type_date(date))
     project, _ = Project.objects.get_or_create(name='test')
     return TestIterationResult.objects.create(start=date, finish=date, project=project)
+
+
+def gen_mi_entry(value, aggr='single'):
+    return {'aggr': aggr, 'value': value, 'base_units': '', 'multiplier': '1'}
+
+
+def repeat_measurement_rows(result):
+    """Repeat the measurement data of a result, as the imports of earlier versions did."""
+    for model in (MeasurementResult, MeasurementResultList, ChartView):
+        for row in model.objects.filter(result=result):
+            row.pk = None
+            row.save()

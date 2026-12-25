@@ -2,12 +2,14 @@
 # Copyright (C) 2016-2023 OKTET Labs Ltd. All rights reserved.
 
 
+from django.db import transaction
 from rest_framework.serializers import ModelSerializer
 
 from bublik.core.hash_system import HashedModelSerializer
 from bublik.core.logging import get_task_or_server_logger
 from bublik.core.measurement.representation import MeasurementRepresentation
 from bublik.core.meta.categorization import categorize_meta
+from bublik.core.queries import get_first_or_create
 from bublik.core.shortcuts import serialize
 from bublik.data.models import Measurement, MeasurementResult, MeasurementResultList, View
 from bublik.data.serializers.meta import MetaSerializer
@@ -34,14 +36,16 @@ class MeasurementSerializer(HashedModelSerializer):
             return measurement, False
 
         metas = self.validated_data_and_hash.pop('metas')
-        measurement = Measurement.objects.create(**self.validated_data_and_hash)
+        # Created as a whole, so that no measurement is left without some of its metas
+        with transaction.atomic():
+            measurement = Measurement.objects.create(**self.validated_data_and_hash)
 
-        for meta in metas:
-            meta_serializer = serialize(MetaSerializer, meta)
-            meta, created = meta_serializer.get_or_create()
-            if created:
-                categorize_meta(meta)
-            measurement.metas.add(meta)
+            for meta in metas:
+                meta_serializer = serialize(MetaSerializer, meta)
+                meta, created = meta_serializer.get_or_create()
+                if created:
+                    categorize_meta(meta)
+                measurement.metas.add(meta)
 
         return measurement, True
 
@@ -59,7 +63,9 @@ class MeasurementResultCommonSerializer(ModelSerializer):
         model = self.Meta.model
         value = self.validated_data.pop('value')
         serial = self.validated_data.pop('serial')
-        mmr, created = model.objects.get_or_create(
+        # A result may have repeated rows, left by the imports of earlier versions
+        mmr, created = get_first_or_create(
+            model.objects,
             **self.validated_data,
             defaults={'value': value, 'serial': serial},
         )
@@ -102,11 +108,13 @@ class ViewSerializer(HashedModelSerializer):
             return view, False
 
         metas = self.validated_data_and_hash.pop('metas')
-        view = View.objects.create(**self.validated_data_and_hash)
+        # Created as a whole, so that no view is left without some of its metas
+        with transaction.atomic():
+            view = View.objects.create(**self.validated_data_and_hash)
 
-        for meta in metas:
-            meta_serializer = serialize(MetaSerializer, meta)
-            meta, _ = meta_serializer.get_or_create()
-            view.metas.add(meta)
+            for meta in metas:
+                meta_serializer = serialize(MetaSerializer, meta)
+                meta, _ = meta_serializer.get_or_create()
+                view.metas.add(meta)
 
         return view, True
