@@ -6,7 +6,9 @@ from unittest import mock
 from django.test import TestCase
 from django.utils import timezone
 
+from bublik.core.exceptions import ImportrunsError
 from bublik.core.importruns.source import execution
+from bublik.core.run import objects
 from bublik.core.run.classification import ClassificationService
 from bublik.data import models
 from bublik.tests import classification_data as data
@@ -60,25 +62,28 @@ class ReimportIterationTest(TestCase):
         ).start()
         self.addCleanup(mock.patch.stopall)
 
-    def _import(self, status, verdicts=(), err=None, reimport=True):
+    def _import(self, status, verdicts=(), err=None, reimport=True, without=()):
         timestamp = self.result_row.start.timestamp()
+        data = {
+            'name': 'ping',
+            'type': 'test',
+            'params': {},
+            'hash': 'ping',
+            'start_ts_utc': timestamp,
+            'end_ts_utc': timestamp,
+            'tin': 1,
+            'test_id': self.result_row.exec_seqno,
+            'objective': 'Ping the peer',
+            'reqs': [],
+            'obtained': {'result': {'status': status, 'verdicts': list(verdicts)}},
+            'plan_id': 1,
+            'err': err,
+            'iters': None,
+        }
+        for key in without:
+            del data[key]
         execution.handle_iteration(
-            {
-                'name': 'ping',
-                'type': 'test',
-                'params': {},
-                'hash': 'ping',
-                'start_ts_utc': timestamp,
-                'end_ts_utc': timestamp,
-                'tin': 1,
-                'test_id': self.result_row.exec_seqno,
-                'objective': 'Ping the peer',
-                'reqs': [],
-                'obtained': {'result': {'status': status, 'verdicts': list(verdicts)}},
-                'plan_id': 1,
-                'err': err,
-                'iters': None,
-            },
+            data,
             self.run_row,
             self.project.id,
             None,
@@ -108,6 +113,10 @@ class ReimportIterationTest(TestCase):
             ('verdict', 'Timeout'),
             ('err', 'unexpected'),
         }
+
+    def test_item_without_plan_id(self):
+        self._import('PASSED', without=['plan_id'])
+        assert self._obtained() == {('result', 'PASSED')}
 
     def test_reimport_keeps_other_metas(self):
         self._import('PASSED')
@@ -184,3 +193,243 @@ class ReimportFlagTest(TestCase):
         run.finish = None
         run.save()
         assert self._import(run.id) is True
+
+
+@data.isolated_caches
+class ImportWithoutLogTest(TestCase):
+    """A run is imported again, but its log is not available or has no items."""
+
+    def setUp(self):
+        self.project = models.Project.objects.create(name='proj')
+        self.run_row = data.run(self.project)
+        mock.patch.object(execution, 'identify_run', return_value=self.run_row.id).start()
+        mock.patch.object(execution, 'set_run_import_mode').start()
+        self.addCleanup(mock.patch.stopall)
+        now = timezone.now()
+        self.meta_data = mock.Mock(run_start=now, run_finish=now)
+
+    def _import(self, force=True, run_completed=True, run_log=None):
+        return execution.incremental_import(
+            run_log,
+            self.project.id,
+            self.meta_data,
+            run_completed=run_completed,
+            force=force,
+        )
+
+    def _add_result(self):
+        data.result(self.run_row, data.iteration(data.TestTree().ping))
+
+    def _assert_left_as_it_is(self, **kwargs):
+        with self.assertRaisesMessage(ImportrunsError, 'run logs not found'):
+            self._import(**kwargs)
+        self.meta_data.handle.assert_not_called()
+
+    def test_run_having_results_is_left_as_it_is(self):
+        self._add_result()
+        for run_completed in (True, False):
+            with self.subTest(run_completed=run_completed):
+                self._assert_left_as_it_is(run_completed=run_completed)
+
+    def test_log_without_items_is_taken_as_missing(self):
+        self._add_result()
+        self._assert_left_as_it_is(run_log={'iters': []})
+
+    def test_unfinished_run_having_results_is_left_as_it_is(self):
+        self._add_result()
+        self.run_row.finish = None
+        self.run_row.save()
+        self._assert_left_as_it_is(force=False)
+
+    def test_finished_run_is_not_imported_again_without_force(self):
+        self._add_result()
+        assert self._import(force=False) == (self.run_row, False)
+
+    def test_metadata_of_run_without_results_is_updated(self):
+        assert self._import() == (self.run_row, True)
+        self.meta_data.handle.assert_called_once_with(self.run_row, True, run_existed=True)
+
+
+@data.isolated_caches
+class ReimportRunCountTest(TestCase):
+    """A run is imported again, from a log that no longer has its execution plan."""
+
+    def setUp(self):
+        self.project = models.Project.objects.create(name='proj')
+        self.run_row = data.run(self.project)
+        for name, value in (('expected_items', '5'), ('other_items', '3')):
+            models.MetaResult.objects.create(
+                result=self.run_row,
+                meta=data.meta('count', value, name),
+            )
+        mock.patch.object(execution, 'identify_run', return_value=self.run_row.id).start()
+        for name in ('set_run_import_mode', 'add_tags', 'call_command'):
+            mock.patch.object(execution, name).start()
+        mock.patch.object(ClassificationService, 'apply_rules_after_import').start()
+        self.addCleanup(mock.patch.stopall)
+
+    def test_count_of_plan_is_cleared(self):
+        now = timezone.now()
+        execution.incremental_import(
+            {'iters': []},
+            self.project.id,
+            mock.Mock(run_start=now, run_finish=now),
+            run_completed=True,
+            force=True,
+        )
+        assert set(
+            models.MetaResult.objects.filter(
+                result=self.run_row,
+                meta__type='count',
+            ).values_list('meta__name', 'meta__value'),
+        ) == {('other_items', '3')}
+
+
+@data.isolated_caches
+class BlankDuplicatesTest(TestCase):
+    """
+    A run has blank items with the same execution numbers as its other items, as
+    left by the imports of runs imported live.
+    """
+
+    def setUp(self):
+        self.project = models.Project.objects.create(name='proj')
+        self.run_row = data.run(self.project)
+        self.tree = data.TestTree()
+        self.result_row = data.result(self.run_row, data.iteration(self.tree.ping))
+        self.blank_row = data.result(
+            self.run_row,
+            models.TestIteration.objects.create(test=self.tree.ping, hash=''),
+        )
+        self.blank_row.exec_seqno = self.result_row.exec_seqno
+        self.blank_row.save()
+
+    def _exists(self, row):
+        return models.TestIterationResult.objects.filter(id=row.id).exists()
+
+    def test_blank_duplicates_are_removed(self):
+        objects.del_blank_iteration_results(self.run_row.id)
+        assert not self._exists(self.blank_row)
+        assert self._exists(self.result_row)
+
+    def test_blank_duplicates_holding_other_items_are_kept(self):
+        child = data.result(self.run_row, data.iteration(self.tree.reset))
+        child.parent_package = self.blank_row
+        child.save()
+        objects.del_blank_iteration_results(self.run_row.id)
+        assert self._exists(self.blank_row)
+        assert self._exists(child)
+
+
+@data.isolated_caches
+class UnfilledBlankItemsTest(TestCase):
+    """
+    A run imported live is imported again from its log, which may not fill in the
+    items that the live import made up for lost events.
+    """
+
+    def setUp(self):
+        self.project = models.Project.objects.create(name='proj')
+        self.run_row = data.run(self.project)
+        self.tree = data.TestTree()
+        self.result_row = data.result(self.run_row, data.iteration(self.tree.ping))
+        self.blank_row = self._blank(self.tree.reset)
+        mock.patch.object(execution, 'identify_run', return_value=self.run_row.id).start()
+        for name in ('set_run_import_mode', 'clear_run_count', 'add_tags', 'call_command'):
+            mock.patch.object(execution, name).start()
+        mock.patch.object(ClassificationService, 'apply_rules_after_import').start()
+        self.handle_iterations = execution.handle_iterations
+        self.handle = mock.patch.object(execution, 'handle_iterations').start()
+        self.addCleanup(mock.patch.stopall)
+
+    def _blank(self, test, parent=None):
+        row = data.result(
+            self.run_row,
+            models.TestIteration.objects.create(test=test, hash=''),
+        )
+        row.tin = -2
+        row.parent_package = parent
+        row.save()
+        return row
+
+    def _import(self, run_completed=True, items=None):
+        now = timezone.now()
+        if items is None:
+            items = [
+                {
+                    'test_id': self.result_row.exec_seqno,
+                    'name': 'ping',
+                    'type': 'test',
+                    'iters': None,
+                },
+            ]
+        execution.incremental_import(
+            {'iters': items},
+            self.project.id,
+            mock.Mock(run_start=now, run_finish=now),
+            run_completed=run_completed,
+            force=True,
+        )
+
+    def _exists(self, row):
+        return models.TestIterationResult.objects.filter(id=row.id).exists()
+
+    def test_unfilled_blank_items_are_removed(self):
+        child = self._blank(self.tree.ping, parent=self.blank_row)
+        self._import()
+        assert not self._exists(self.blank_row)
+        assert not self._exists(child)
+        assert self._exists(self.result_row)
+
+    def test_blank_items_of_unfinished_run_are_kept(self):
+        self._import(run_completed=False)
+        assert self._exists(self.blank_row)
+
+    def _item(self, row, test, tin):
+        timestamp = row.start.timestamp()
+        return {
+            'name': test.name,
+            'type': 'test',
+            'params': {},
+            'hash': test.name,
+            'start_ts_utc': timestamp,
+            'end_ts_utc': timestamp,
+            'tin': tin,
+            'test_id': row.exec_seqno,
+            'objective': f'Run {test.name}',
+            'reqs': [],
+            'obtained': {'result': {'status': 'PASSED', 'verdicts': []}},
+            'plan_id': 1,
+            'err': None,
+            'iters': None,
+        }
+
+    def test_blank_items_filled_in_by_log_are_kept(self):
+        tests = {test.name: test for test in (self.tree.ping, self.tree.reset)}
+        mock.patch.object(
+            execution,
+            'add_test',
+            side_effect=lambda name, _result_type, _parent: tests[name],
+        ).start()
+        mock.patch.object(
+            execution,
+            'get_expectation',
+            return_value=models.Expectation.objects.create(hash='expected'),
+        ).start()
+        self.handle.side_effect = self.handle_iterations
+        self.result_row.tin = 0
+        self.result_row.save()
+        unfilled = self._blank(self.tree.ping)
+        filling = self._item(self.blank_row, self.tree.reset, tin=1)
+        self._import(items=[self._item(self.result_row, self.tree.ping, tin=0), filling])
+        filled = models.TestIterationResult.objects.get(id=self.blank_row.id)
+        assert filled.tin == filling['tin']
+        assert not self._exists(unfilled)
+        assert self._exists(self.result_row)
+
+    def test_blank_items_with_other_children_are_kept(self):
+        self.result_row.parent_package = self.blank_row
+        self.result_row.save()
+        self._import()
+        assert self._exists(self.blank_row)
+        assert self._exists(self.result_row)

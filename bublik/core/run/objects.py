@@ -182,9 +182,8 @@ def update_or_create_meta_result(m_data, mr_data):
 
 
 def clear_meta_result(m_data, mr_data):
-    meta_serializer = serialize(MetaSerializer, m_data)
-    meta, _ = meta_serializer.get_or_create()
-    MetaResult.objects.filter(meta=meta, **mr_data).delete()
+    meta_head = {f'meta__{k}': v for k, v in m_data.items()}
+    MetaResult.objects.filter(**mr_data, **meta_head).delete()
 
 
 @MeasureTime('adding run log')
@@ -412,6 +411,45 @@ def add_expected_result(
     return expectation
 
 
+def del_blank_results(blank_results):
+    """
+    Remove the blank test iteration results, unless any of them holds results
+    that are not blank, as those would be removed along with them. Return the
+    number of the removed results, or None if they are kept.
+    """
+    blank_ids = list(blank_results.values_list('id', flat=True))
+    if (
+        TestIterationResult.objects.filter(parent_package__in=blank_ids)
+        .exclude(id__in=blank_ids)
+        .exists()
+    ):
+        return None
+
+    TestIterationResult.objects.filter(id__in=blank_ids).delete()
+    return len(blank_ids)
+
+
+def del_unfilled_blank_iteration_results(run):
+    """
+    Remove the items that the live import made up for lost events (blank ones)
+    and that the log of the completed run has not filled in, as the run has no
+    such items.
+    """
+    logger = get_task_or_server_logger()
+
+    deleted = del_blank_results(TestIterationResult.objects.filter(test_run=run, tin=-2))
+    if deleted is None:
+        logger.warning(
+            'some blank test iteration results not filled in by the log have children! '
+            'Data may be lost as a result of deletion, deletion is skipped',
+        )
+    elif deleted:
+        logger.info(
+            f'{deleted} blank test iteration results not filled in by the log '
+            'have been deleted',
+        )
+
+
 def del_blank_iteration_results(run_id):
     logger = get_task_or_server_logger()
 
@@ -432,17 +470,10 @@ def del_blank_iteration_results(run_id):
 
     logger.info(f'there are {len(blank_iter_res)} blank test iteration results in the DB')
 
-    # protection against cascading deletion of other test iteration results
-    blank_iter_res_ids = list(blank_iter_res.values_list('id', flat=True))
-    blank_iter_res_children = run_tir.filter(
-        parent_package__in=blank_iter_res_ids,
-        test_run_id__in=blank_iter_res_ids,
-    )
-    if blank_iter_res_children:
+    if del_blank_results(blank_iter_res) is None:
         logger.warning(
             'some blank test iteration results have children! '
             'Data may be lost as a result of deletion, deletion is skipped',
         )
     else:
         logger.info('blank test iteration results have been successfully deleted!')
-        blank_iter_res.delete()

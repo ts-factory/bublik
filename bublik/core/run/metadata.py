@@ -52,6 +52,8 @@ class MetaData:
         self.status_meta = None
         self.metas = []
         self.key_metas = []
+        # Generated in place of a missing meta_data.json
+        self.generated = False
 
         # Allow JSON input both as a string and as a dictionary
         if isinstance(meta_data_json, str):
@@ -66,7 +68,7 @@ class MetaData:
             return MetaData(meta_data_file.read(), project)
 
     @staticmethod
-    def generate(process_dir, project_name):
+    def generate(process_dir, project):
         logger = get_task_or_server_logger()
         logger.info(f'generate meta_data.json at {process_dir}')
         try:
@@ -75,11 +77,12 @@ class MetaData:
                 MetaData.FMT_META_DATA_GENERATE.format(
                     path_meta_data_script=path_meta_data_script,
                     process_dir=process_dir,
-                    project=project_name,
+                    project=project.name,
                 ),
             )
             logger.info(f'running command: {cmd}')
-            subprocess.run(cmd, stdout=subprocess.PIPE, check=False)
+            subprocess.run(cmd, stdout=subprocess.PIPE, check=True)
+            meta_data = MetaData.load(os.path.join(process_dir, 'meta_data.json'), project)
 
         except (subprocess.CalledProcessError, FileNotFoundError) as e:
             msg = 'failed to generate metadata using per-project generate_metadata.py'
@@ -87,7 +90,8 @@ class MetaData:
                 msg,
             ) from e
 
-        return MetaData.load(os.path.join(process_dir, 'meta_data.json'))
+        meta_data.generated = True
+        return meta_data
 
     def __check_metadata(self, meta_data):
         logger = get_task_or_server_logger()
@@ -283,13 +287,14 @@ class MetaData:
         new = []
         matched = []
 
-        # Metas storing an import id and tags are not a part of metadata, nor is
-        # the compromised mark users set on a run (see mark_run_compromised()).
+        # Metas storing an import id and tags are not a part of metadata, nor are
+        # the comment users leave on a run (see RunService.create_run_comment())
+        # and the compromised mark they set on it (see mark_run_compromised()).
         # Therefore, they are excluded from the metadata processing statistics
         # and are never deleted here.
         existing = MetaResult.objects.filter(
             Q(result=run)
-            & ~Q(meta__type__in=('import', 'tag'))
+            & ~Q(meta__type__in=('import', 'tag', 'comment'))
             & ~Q(meta__name='compromised', meta__type='note'),
         )
         deleted = existing._clone()
@@ -366,7 +371,16 @@ class MetaData:
                 )
 
     @MeasureTime('processing meta data')
-    def handle(self, run, force_update=False):
+    def handle(self, run, force_update=False, run_existed=False):
+        # Metadata generated in place of a missing meta_data.json may differ from that
+        # of the run, so it must not replace it
+        if self.generated and run_existed:
+            msg = (
+                'meta_data.json not found, while the run is already imported, '
+                'so the run is left as it is'
+            )
+            raise ImportrunsError(message=msg, debug_details=[f'Run ID: {run.id}'])
+
         self.check_if_essential_metas_changed(run)
 
         if force_update:

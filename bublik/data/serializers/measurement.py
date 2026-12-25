@@ -2,6 +2,7 @@
 # Copyright (C) 2016-2023 OKTET Labs Ltd. All rights reserved.
 
 
+from django.db import transaction
 from rest_framework.serializers import ModelSerializer
 
 from bublik.core.hash_system import HashedModelSerializer
@@ -34,14 +35,16 @@ class MeasurementSerializer(HashedModelSerializer):
             return measurement, False
 
         metas = self.validated_data_and_hash.pop('metas')
-        measurement = Measurement.objects.create(**self.validated_data_and_hash)
+        # Created as a whole, so that no measurement is left without some of its metas
+        with transaction.atomic():
+            measurement = Measurement.objects.create(**self.validated_data_and_hash)
 
-        for meta in metas:
-            meta_serializer = serialize(MetaSerializer, meta)
-            meta, created = meta_serializer.get_or_create()
-            if created:
-                categorize_meta(meta)
-            measurement.metas.add(meta)
+            for meta in metas:
+                meta_serializer = serialize(MetaSerializer, meta)
+                meta, created = meta_serializer.get_or_create()
+                if created:
+                    categorize_meta(meta)
+                measurement.metas.add(meta)
 
         return measurement, True
 
@@ -102,11 +105,13 @@ class ViewSerializer(HashedModelSerializer):
             return view, False
 
         metas = self.validated_data_and_hash.pop('metas')
-        view = View.objects.create(**self.validated_data_and_hash)
+        # Created as a whole, so that no view is left without some of its metas
+        with transaction.atomic():
+            view = View.objects.create(**self.validated_data_and_hash)
 
-        for meta in metas:
-            meta_serializer = serialize(MetaSerializer, meta)
-            meta, _ = meta_serializer.get_or_create()
-            view.metas.add(meta)
+            for meta in metas:
+                meta_serializer = serialize(MetaSerializer, meta)
+                meta, _ = meta_serializer.get_or_create()
+                view.metas.add(meta)
 
         return view, True

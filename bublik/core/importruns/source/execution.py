@@ -7,6 +7,7 @@ from django.core.management import call_command
 from django.db import transaction
 
 from bublik.core.datetime_formatting import get_run_tz, to_db_format, utc_ts_to_dt
+from bublik.core.exceptions import ImportrunsError
 from bublik.core.importruns import ImportMode, identify_run
 from bublik.core.importruns.live.plan_tracking import PlanItem
 from bublik.core.importruns.milog import HandlerArtifacts
@@ -23,6 +24,7 @@ from bublik.core.run.objects import (
     add_test,
     clear_run_count,
     del_blank_iteration_results,
+    del_unfilled_blank_iteration_results,
     get_expectation,
     replace_obtained_result,
     set_prologues_counts,
@@ -107,7 +109,8 @@ def handle_iteration(  # noqa: PLR0913, PLR0917
 
     obtained = data['obtained']
 
-    plan_id = data['plan_id']
+    # Logs without an execution plan have no plan IDs
+    plan_id = data.get('plan_id')
     if plan_id in tests_nums_prologues and obtained['result']['status'] not in [
         'PASSED',
         'FAKED',
@@ -221,6 +224,17 @@ def incremental_import(run_log, project_id, meta_data, run_completed, force):
         # It's always OK to add to imports that were originally online
         if run.finish and not was_online and not force:
             return run, False
+        # Without its log, only the metadata of the run could be imported again, and
+        # what came from the log and is stored next to it would be lost
+        if (
+            not (run_log and run_log.get('iters'))
+            and TestIterationResult.objects.filter(test_run=run).exists()
+        ):
+            msg = (
+                'run logs not found or have no items, so the run already having '
+                'results is left as it is'
+            )
+            raise ImportrunsError(message=msg, debug_details=[f'Run ID: {run.id}'])
         if run_completed:
             run.start = run_start
             run.finish = run_finish
@@ -247,7 +261,7 @@ def incremental_import(run_log, project_id, meta_data, run_completed, force):
 
     set_run_import_mode(run, ImportMode.SOURCE)
 
-    meta_data.handle(run, force_update)
+    meta_data.handle(run, force_update, run_existed=bool(run_id))
 
     if not run_log:
         return run, True
@@ -289,6 +303,9 @@ def incremental_import(run_log, project_id, meta_data, run_completed, force):
         )
     else:
         logger.info('there is no iterations in this run. Skip handling.')
+
+    if run_id and run_completed:
+        del_unfilled_blank_iteration_results(run)
 
     tags = run_log.get('tags', [])
     add_tags(run, tags)
