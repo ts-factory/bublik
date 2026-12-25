@@ -369,10 +369,34 @@ class IssueManagementService:
         Apply the change :meth:`validate` checked, recording ``actor``.
 
         Nothing a change may touch decides suppression: the state is changed
-        by close/reopen, and the bug key and the project can't be changed once
-        the issue has stamps, so no cache is dropped.
+        by close/reopen, and once the issue has stamps the project can't be
+        changed and a bug key can only be added, so no cache is dropped.
+
+        Raises:
+            NotFoundError: if the issue was deleted since it was read
+            ValidationError: if the bug key was changed since it was read
+                and the change no longer fits the key the issue has now
         """
-        return serializer.save(updated_by=actor)
+        issue = serializer.instance
+        with transaction.atomic():
+            if 'bug_key' in serializer.validated_data:
+                # validate() compared the new key with the one it had read.
+                # Two changes made at once both pass that, and the later
+                # would replace a key the earlier had just added. So the row
+                # is locked and, if the key has changed, the change is
+                # checked again against the key as it is now.
+                stored = list(
+                    Issue.objects.select_for_update()
+                    .filter(pk=issue.pk)
+                    .values_list('bug_key', flat=True),
+                )
+                if not stored:
+                    msg = f'Issue {issue.pk} not found'
+                    raise NotFoundError(msg)
+                if stored[0] != issue.bug_key:
+                    issue.bug_key = stored[0]
+                    IssueManagementService.validate(serializer.initial_data, issue)
+            return serializer.save(updated_by=actor)
 
     @staticmethod
     def delete(issue: Issue) -> None:

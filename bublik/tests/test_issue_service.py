@@ -47,6 +47,40 @@ class IssueManagementServiceTest(TestCase):
         issue = IssueManagementService.update(serializer, self.admin)
         assert (issue.title, issue.updated_by) == ('renamed', self.admin)
 
+    def _add_key_after(self, issue, added_meanwhile, bug_key='ref://JIRA/NET-2'):
+        """Add `bug_key` to `issue`, another change adding one before it is written."""
+        serializer = IssueManagementService.validate({'bug_key': bug_key}, issue)
+        models.Issue.objects.filter(pk=issue.pk).update(bug_key=added_meanwhile)
+        return IssueManagementService.update(serializer, self.admin)
+
+    def test_a_key_added_meanwhile_is_not_replaced_on_a_classified_issue(self):
+        # The issue has a stamp, so a key it gets cannot be changed any more.
+        with pytest.raises(ValidationError, match='Cannot change the bug key'):
+            self._add_key_after(self.issue, 'ref://JIRA/NET-1')
+        self.issue.refresh_from_db()
+        assert self.issue.bug_key == 'ref://JIRA/NET-1'
+
+        # The same key from both is no change.
+        other = data.issue(self.project, title='other')
+        data.stamp(self.result, data.rule(other, self.tree.ping))
+        self._add_key_after(other, 'ref://JIRA/NET-2')
+        other.refresh_from_db()
+        assert (other.bug_key, other.updated_by) == ('ref://JIRA/NET-2', self.admin)
+
+    def test_a_key_added_meanwhile_is_replaced_before_any_result_is_classified(self):
+        issue = data.issue(self.project, title='not classified')
+        self._add_key_after(issue, 'ref://JIRA/NET-1')
+        issue.refresh_from_db()
+        assert issue.bug_key == 'ref://JIRA/NET-2'
+
+    def test_update_tells_an_issue_deleted_meanwhile(self):
+        issue = data.issue(self.project, title='gone')
+        serializer = IssueManagementService.validate({'bug_key': 'ref://JIRA/NET-3'}, issue)
+        models.Issue.objects.filter(pk=issue.pk).delete()
+        with pytest.raises(NotFoundError):
+            IssueManagementService.update(serializer, self.admin)
+        assert not models.Issue.objects.filter(title='gone').exists()
+
     def test_close_deactivates_the_rules_and_drops_the_caches(self):
         with mock.patch('bublik.core.issue.services.RunCache') as cache:
             outcome = IssueManagementService.close(

@@ -35,6 +35,7 @@ from bublik.core.project import ProjectService
 from bublik.core.project.dto import (
     ProjectDTO,  # noqa: TC001 - resolved eagerly by fastmcp/pydantic at @mcp.tool() registration time, not lazily
 )
+from bublik.core.references import resolve_ref
 from bublik.core.report.services import ReportService
 from bublik.core.result import ResultService
 from bublik.core.result.services import UNSET
@@ -1157,6 +1158,25 @@ async def delete_project(project_id: int) -> dict:
 # REST API shows them.
 
 
+def _check_tracker(bug_key: str | None, project_id: int) -> None:
+    """
+    Refuse a bug key whose tracker the project does not configure. The UI
+    lets a person type such a tracker knowingly; a tool's caller has most
+    likely misspelled or made it up, and the key would link to nothing.
+    The key is checked trimmed, as the issue's serializer stores it.
+    """
+    bug_key = bug_key.strip() if bug_key else None
+    resolved = resolve_ref(bug_key, project_id) if bug_key else None
+    if resolved is None or resolved[2] is not None:
+        return
+    trackers = ', '.join(ConfigServices.issue_trackers(project_id) or ()) or 'none'
+    msg = (
+        f'Tracker {resolved[0]!r} is not configured for the project. '
+        f'Its trackers (see list_issue_trackers): {trackers}.'
+    )
+    raise ValidationError({'bug_key': msg})
+
+
 def _issue_data(issue) -> dict:
     return dict(IssueSerializer(issue).data)
 
@@ -1235,8 +1255,9 @@ async def list_issues(  # noqa: PLR0913, PLR0917
             rule of any of them
         rules: Semicolon-separated rules states: 'enforced' (an active rule
             of an open issue), 'dormant', 'deactivated', 'unruled'
-        search: Text to look for in the title, description and bug key, or
-            '#<id>' for an issue by ID
+        search: Text to look for in the title, description and bug key
+            (a bug of a tracker is found by its key or number, written
+            without a leading '#'), or '#<id>' for an issue by its Bublik ID
         page: Page number (default: 1)
         page_size: Items per page (default: 25, max: 10000)
         ordering: 'created_at', 'updated_at', 'title', 'state' or
@@ -1257,7 +1278,10 @@ async def list_issues(  # noqa: PLR0913, PLR0917
 
     Returns:
         Dictionary with pagination metadata and the issues, each with its
-        rule, active rule and result counts and its active rules in brief
+        rule, active rule and result counts and its active rules in brief.
+        `id` is the issue's ID in Bublik, not the number of a bug; the bug
+        is `bug_key` (null when none is linked) with its `bug_url` (null
+        also when the key's tracker is not configured)
     """
 
     def _list():
@@ -1296,7 +1320,10 @@ async def get_issue(issue_id: int) -> dict:
     Get an issue with all of its rules.
 
     Args:
-        issue_id: The ID of the issue
+        issue_id: The ID of the issue in Bublik, not the number of a bug in
+            a tracker (find the issue of a bug with list_issues). The pages
+            of Bublik show an issue without a bug key as `BUBLIK/<id>`, with
+            this ID
 
     Returns:
         Dictionary with `issue` (as list_issues shows it) and `rules`: every
@@ -1726,14 +1753,24 @@ async def classify_results(
     later imports; 'oneoff' only stamps these results. Requires an access
     token and the `manage_issues` permission.
 
+    The bug key of an issue cannot be changed once results are classified
+    under it, so get it right first: ask the user for it when they mention a
+    bug or a tracker without the full key, and tell them when the issue is
+    created without one.
+
     Args:
         result_ids: The results, all of one project, as shown by
             get_run_leaf_results or get_history
         categories: 'known-issue', 'flaky', 'to-investigate', ... (a rule for each)
         matchers: One matcher per rule of get_classify_options
-        issue_id: The issue to classify under
+        issue_id: The issue to classify under: its ID in Bublik, not the
+            number of a bug in a tracker (find the issue of a bug with
+            list_issues)
         new_issue: The fields of an issue to create instead: title (required),
-            description, bug_key (e.g. 'ref://JIRA/NET-1')
+            description, bug_key ('ref://TRACKER/KEY', e.g. 'ref://JIRA/NET-1',
+            with a TRACKER list_issue_trackers shows for the project). Other
+            fields are refused, project too: the issue is created in the
+            project of the results
         scope: 'future' (default) or 'oneoff'
         expected: 'expected' (the failures count as expected), 'unexpected'
             or 'none' (the results are only marked); omit for the category's
@@ -1741,13 +1778,24 @@ async def classify_results(
             product-defect and to-investigate: unexpected)
 
     Returns:
-        The issue id and the ids of the rules the results are stamped with
+        The issue id, the ids of the rules the results are stamped with, and
+        `issue`: the issue as stored, as list_issues shows it. A null
+        `bug_key` there means that no bug is linked
     """
 
     def _classify():
         if (issue_id is None) == (new_issue is None):
             msg = 'Pass exactly one of issue_id and new_issue.'
             raise ValidationError(msg)
+        if new_issue is not None and 'project' in new_issue:
+            # The REST API lets one through and puts the issue in the project
+            # of the results anyway. Here a caller that named another project
+            # would not learn that it was not used.
+            msg = (
+                'A new issue is created in the project of the results: '
+                'leave project out of new_issue.'
+            )
+            raise ValidationError({'issue': msg})
         body = ClassifyRequestSerializer(
             data={
                 'result_ids': result_ids,
@@ -1765,6 +1813,10 @@ async def classify_results(
         # Before anything is told about the results, as it depends on their projects.
         actor = authorize_action(MANAGE_ISSUES, [r.project_id for r in found.values()])
         results = ResultService.validate_results_for_classification(fields['result_ids'], found)
+        if new_issue is not None:
+            # A key that is not a string is left for the validation of the issue.
+            bug_key = new_issue.get('bug_key')
+            _check_tracker(bug_key if isinstance(bug_key, str) else None, results[0].project_id)
         outcome = ResultService.classify(
             results,
             issue=fields['issue'],
@@ -1774,7 +1826,10 @@ async def classify_results(
             expected=fields.get('expected', UNSET),
             actor=actor,
         )
-        return asdict(outcome)
+        return {
+            **asdict(outcome),
+            'issue': _issue_data(IssueManagementService.get(outcome.issue_id)),
+        }
 
     return await sync_to_async(_classify)()
 
@@ -1850,13 +1905,15 @@ async def edit_issue(
     `manage_issues` permission.
 
     Args:
-        issue_id: The issue to change; omit it to create one
+        issue_id: The issue to change, by its ID in Bublik, not the number
+            of a bug in a tracker; omit it to create one
         project_id: The project of a new issue (or to move an issue without stamps to)
         title: The title
         description: Internal notes
-        bug_key: The bug, as 'ref://TRACKER/KEY'; it links to the bug when
-            TRACKER is one list_issue_trackers shows for the project. It
-            cannot change once the issue has classified results
+        bug_key: The bug, as 'ref://TRACKER/KEY', with a TRACKER
+            list_issue_trackers shows for the project. Once the issue has
+            classified results, a missing key can be added, but one that is
+            set cannot be changed or cleared
 
     Returns:
         The issue as list_issues shows it
@@ -1872,7 +1929,9 @@ async def edit_issue(
         fields = {name: value for name, value in given.items() if value is not None}
         if issue_id is None:
             serializer = IssueManagementService.validate(fields)
-            actor = authorize_action(MANAGE_ISSUES, [serializer.validated_data['project'].id])
+            new_project_id = serializer.validated_data['project'].id
+            actor = authorize_action(MANAGE_ISSUES, [new_project_id])
+            _check_tracker(bug_key, new_project_id)
             issue = IssueManagementService.create(serializer, actor)
         else:
             issue = IssueManagementService.get(issue_id)
@@ -1883,6 +1942,11 @@ async def edit_issue(
                 MANAGE_ISSUES,
                 [issue.project_id, new_project.id if new_project else issue.project_id],
             )
+            # The key it has stays, wherever it came from. Compared as it
+            # would be stored: the key as given may only differ in padding.
+            new_bug_key = serializer.validated_data.get('bug_key')
+            if new_bug_key != issue.bug_key:
+                _check_tracker(new_bug_key, new_project.id if new_project else issue.project_id)
             issue = IssueManagementService.update(serializer, actor)
         return _issue_data(IssueManagementService.get(issue.id))
 
