@@ -714,7 +714,18 @@ def generate_results_details(test_results):
 
 
 def generate_result_details(test_result):
-    return generate_results_details([test_result])[0]
+    details = generate_results_details([test_result])[0]
+    # Given for a single result only: in a list the iterations of a test
+    # would repeat the same text. The metas are prefetched above.
+    # A result should have one objective, but a reimport can leave the earlier
+    # ones next to it, so the newest one is taken, even if it is empty.
+    newest = max(
+        (mr for mr in test_result.meta_results.all() if mr.meta.type == 'objective'),
+        key=lambda mr: mr.id,
+        default=None,
+    )
+    details['objective'] = (newest.meta.value if newest else None) or ''
+    return details
 
 
 def get_run_status(run):
