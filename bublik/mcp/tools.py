@@ -219,8 +219,8 @@ async def get_result_details(result_id: int) -> dict:
         result_id: The ID of the test result
 
     Returns:
-        Dictionary with full result details: the obtained result with its
-        verdicts, the expected results, the artifacts, and `issues`: the stamps
+        Dictionary with full result details: the objective, the obtained result
+        with its verdicts, the expected results, the artifacts, and `issues`: the stamps
         the result carries, each with the issue, the rule's category and
         disposition and the stamp id (rule_result_id), and
         `effective_expected`: whether the result counts as expected once an
@@ -1372,7 +1372,7 @@ async def get_run_issue_results(
 
     Returns:
         Dictionary with pagination metadata and the results as get_result_details
-        shows them, with their issues and stamp ids
+        shows them but without the objective, with their issues and stamp ids
     """
 
     def _results():
@@ -1430,7 +1430,7 @@ async def get_issue_results(  # noqa: PLR0913, PLR0917
 
     Returns:
         Dictionary with pagination metadata and the results as get_result_details
-        shows them, each with the tags of its run
+        shows them but without the objective, each with the tags of its run
     """
 
     def _results():

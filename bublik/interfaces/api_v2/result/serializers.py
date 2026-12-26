@@ -80,8 +80,15 @@ class ResultListResponseSerializer(serializers.Serializer):
     results = ResultDetailsSerializer(many=True)
 
 
+class ResultRetrieveDetailsSerializer(ResultDetailsSerializer):
+    objective = serializers.CharField(
+        allow_blank=True,
+        help_text='The objective of the result as the test gave it, empty if it has none.',
+    )
+
+
 class ResultRetrieveResponseSerializer(serializers.Serializer):
-    result = ResultDetailsSerializer()
+    result = ResultRetrieveDetailsSerializer()
 
 
 class MetaValueSerializer(serializers.Serializer):
