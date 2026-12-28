@@ -25,7 +25,8 @@ class ResultsIssueFilterTest(APITestCase):
         cls.first = data.result(first_run, ping)
         cls.second = data.result(second_run, ping)
         cls.timed_out = data.result(second_run, ping)
-        data.result(second_run, ping)
+        cls.unexplained = data.result(second_run, ping)
+        data.result(second_run, ping, status='PASSED', unexpected=False)
         data.stamp(cls.first, packet_loss_rule)
         data.stamp(cls.second, packet_loss_rule)
         data.stamp(cls.second, data.rule(cls.packet_loss, tree.ping, category='flaky'))
@@ -64,6 +65,18 @@ class ResultsIssueFilterTest(APITestCase):
         # Both hold for one stamp: the timeout issue has no flaky one.
         assert ids(issue=str(self.packet_loss.id), categories='flaky') == {self.second.id}
         assert ids(issue=str(self.timeout.id), categories='flaky') == set()
+
+    def test_untriaged_keeps_the_failures_without_stamps(self):
+        def ids(untriaged):
+            response = self.client.get(reverse('api-v2:results-list'), {'untriaged': untriaged})
+            assert response.status_code == status.HTTP_200_OK, response.data
+            return {row['result_id'] for row in response.data['results']}
+
+        assert ids('true') == {self.unexplained.id}
+        # 'false' is no filter, as in the history: the untriaged stay listed.
+        assert {self.first.id, self.unexplained.id} <= ids('false')
+        response = self.client.get(reverse('api-v2:results-list'), {'untriaged': 'yes'})
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
 
     def test_an_unknown_category_is_rejected(self):
         response = self.client.get(reverse('api-v2:results-list'), {'categories': 'bogus'})

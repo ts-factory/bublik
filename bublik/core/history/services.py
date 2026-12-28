@@ -8,7 +8,12 @@ from django.db.models import BooleanField, Case, Exists, F, OuterRef, Q, Value, 
 from rest_framework.exceptions import ValidationError
 
 from bublik.core.cache import ProjectCache
-from bublik.core.classification import parse_categories, parse_issue_ids, suppressed_subquery
+from bublik.core.classification import (
+    parse_categories,
+    parse_flag,
+    parse_issue_ids,
+    suppressed_subquery,
+)
 from bublik.core.datetime_formatting import display_to_date_in_numbers
 from bublik.core.exceptions import NotFoundError
 from bublik.core.history.dto import (
@@ -467,31 +472,14 @@ class HistoryService:
             ).distinct()
 
         # Filter by presence of any classification
-        if explained and HistoryService._parse_flag(explained, 'explained'):
+        if explained and parse_flag(explained, 'explained'):
             test_results = test_results.filter(rule_results__isnull=False).distinct()
 
         # Filter by absence of classification on failed results
-        if untriaged and HistoryService._parse_flag(untriaged, 'untriaged'):
-            test_results = (
-                test_results.filter(meta_results__meta__type='err')
-                .exclude(rule_results__isnull=False)
-                .distinct()
-            )
+        if untriaged and parse_flag(untriaged, 'untriaged'):
+            test_results = test_results.untriaged()
 
         return test_results
-
-    @staticmethod
-    def _parse_flag(value: str, param: str) -> bool:
-        """
-        Parse a 'true'/'false' query param.
-
-        Raises:
-            ValidationError: if the value is anything else
-        """
-        flag = value.lower()
-        if flag not in ('true', 'false'):
-            raise ValidationError({param: "Expected 'true' or 'false'."})
-        return flag == 'true'
 
     @staticmethod
     def _finalize_queryset(test_results: TestIterationResult):

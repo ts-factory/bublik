@@ -56,6 +56,16 @@ def parse_categories(value, param='categories'):
     return categories
 
 
+def parse_flag(value, param):
+    """
+    Parse a 'true'/'false' query param, rejecting anything else with a 400.
+    """
+    flag = value.lower()
+    if flag not in ('true', 'false'):
+        raise ValidationError({param: "Expected 'true' or 'false'."})
+    return flag == 'true'
+
+
 class Effect(TextChoices):
     SUPPRESSED = 'suppressed'
     STALE = 'stale'

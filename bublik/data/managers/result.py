@@ -66,6 +66,20 @@ class TestIterationResultQuerySet(QuerySet):
             stamp['rule_results__issue_rule__category__in'] = categories
         return self.filter(**stamp) if stamp else self
 
+    def untriaged(self):
+        """
+        Failed results nobody has classified: with an `err` meta and no stamp
+        of any rule, whatever the rule decides.
+        """
+        # Imported lazily: the models import this manager.
+        from bublik.data.models.issue import RuleResult  # noqa: PLC0415
+        from bublik.data.models.result import MetaResult  # noqa: PLC0415
+
+        return self.filter(
+            Exists(MetaResult.objects.filter(result_id=OuterRef('id'), meta__type='err')),
+            ~Exists(RuleResult.objects.filter(result_id=OuterRef('id'))),
+        )
+
     def filter_by_result_classification(self, properties):
         if 'expected' in properties and 'unexpected' in properties:
             return self
