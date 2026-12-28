@@ -48,6 +48,7 @@ class ResultViewSet(ModelViewSet):
         requirements = self.request.query_params.get('requirements')
         issue = self.request.query_params.get('issue')
         categories = self.request.query_params.get('categories')
+        untriaged = self.request.query_params.get('untriaged')
 
         return ResultService.list_results(
             parent_id=parent_id,
@@ -58,6 +59,7 @@ class ResultViewSet(ModelViewSet):
             requirements=requirements,
             issue=issue,
             categories=categories,
+            untriaged=untriaged,
         )
 
     def retrieve(self, request, pk=None):

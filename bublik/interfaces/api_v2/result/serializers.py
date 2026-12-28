@@ -20,6 +20,10 @@ class ResultListQuerySerializer(serializers.Serializer):
         required=False,
         help_text="';'-separated classification categories of the stamps on the results.",
     )
+    untriaged = serializers.CharField(
+        required=False,
+        help_text='true to keep only failed results with no classification at all',
+    )
 
 
 class ResultKeySerializer(serializers.Serializer):

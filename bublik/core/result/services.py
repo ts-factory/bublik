@@ -11,7 +11,7 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from bublik.core.cache import RunCache
-from bublik.core.classification import parse_categories, parse_issue_ids
+from bublik.core.classification import parse_categories, parse_flag, parse_issue_ids
 from bublik.core.exceptions import NotFoundError
 from bublik.core.issue import IssueManagementService, IssueRuleManagementService
 from bublik.core.measurement.services import (
@@ -649,7 +649,7 @@ class ResultService:
         return outcome
 
     @staticmethod
-    def list_results(
+    def list_results(  # noqa: PLR0913, PLR0917
         parent_id: int | None = None,
         test_name: str | None = None,
         start_exec_seqno: str | None = None,
@@ -658,6 +658,7 @@ class ResultService:
         requirements: str | None = None,
         issue: str | None = None,
         categories: str | None = None,
+        untriaged: str | None = None,
     ):
         """
         List results with filtering.
@@ -674,6 +675,7 @@ class ResultService:
             issue: Semicolon-separated issue IDs
             categories: Semicolon-separated classification categories; with
                 `issue`, the categories of the stamps of these issues
+            untriaged: 'true' to keep only failed results with no classification at all
 
         Returns:
             QuerySet of filtered TestIterationResult objects
@@ -763,13 +765,23 @@ class ResultService:
             for req_meta in available_req_metas:
                 queryset = queryset.filter(meta_results__meta=req_meta)
 
-        # issue and category filtering
+        queryset = ResultService._filter_by_stamps(queryset, issue, categories, untriaged)
+
+        return queryset.order_by('-start', 'id').distinct('id', 'start')
+
+    @staticmethod
+    def _filter_by_stamps(queryset, issue, categories, untriaged):
+        """
+        Narrow results by the stamps on them: the ones of the given issues
+        and categories, or, for the untriaged, the failures with none.
+        """
         queryset = queryset.stamped_under(
             parse_issue_ids(issue) if issue else None,
             parse_categories(categories) if categories else None,
         )
-
-        return queryset.order_by('-start', 'id').distinct('id', 'start')
+        if untriaged and parse_flag(untriaged, 'untriaged'):
+            queryset = queryset.untriaged()
+        return queryset
 
     @staticmethod
     def list_results_paginated(  # noqa: PLR0913, PLR0917
