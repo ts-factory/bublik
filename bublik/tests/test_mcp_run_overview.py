@@ -24,6 +24,7 @@ def _stats(**overrides):
             'skipped',
             'skipped_unexpected',
             'abnormal',
+            'untriaged',
         ),
         0,
     )

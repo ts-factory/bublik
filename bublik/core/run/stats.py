@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2016-2023 OKTET Labs Ltd. All rights reserved.
 from collections import Counter, OrderedDict, defaultdict
-from dataclasses import asdict
+from dataclasses import asdict, fields
 import json
 
 from django.conf import settings
@@ -133,6 +133,10 @@ def generate_result(
             'skipped': 0,
             'skipped_unexpected': 0,
             'abnormal': 0,
+            # The failures nobody has classified. Not one more kind of result:
+            # they are counted above too, but for those with a status of no
+            # group (UNSPEC), which are counted here only.
+            'untriaged': 0,
         },
     }
 
@@ -179,6 +183,7 @@ def generate_result(
             test_iter_res_info['stats']['skipped'] = all_skipped - skipped_unexpected
             test_iter_res_info['stats']['skipped_unexpected'] = skipped_unexpected
             test_iter_res_info['stats']['abnormal'] = all_abnormal
+            test_iter_res_info['stats']['untriaged'] = test_iterations.untriaged().count()
 
     else:
         children = run_results.filter(parent_package=test_iter_res)
@@ -225,7 +230,14 @@ def generate_result(
                 available_req_metas,
             )
 
-        if sum(test_iter_res_info['stats'].values()) == 0:
+        # The untriaged with a status of one of the groups are counted among the
+        # rest already, and the others (UNSPEC) are counted nowhere else: alone,
+        # they do not make a package one that ran something.
+        if not any(
+            count
+            for counter, count in test_iter_res_info['stats'].items()
+            if counter != 'untriaged'
+        ):
             test_iter_res_info = None
 
     if info:
@@ -289,6 +301,15 @@ def add_comments(node, tests_comments):
             add_comments(child, tests_comments)
 
 
+def _has_every_counter(run_stats):
+    """
+    Whether cached statistics carry every counter. The statistics of a
+    finished run are cached for good, so the ones cached before a counter
+    was added lack it.
+    """
+    return set(run_stats['stats']) == {field.name for field in fields(RunStatsValues)}
+
+
 def get_run_stats_detailed(run_id, requirements=None):
     requirements = requirements or {}
     if requirements:
@@ -299,8 +320,13 @@ def get_run_stats_detailed(run_id, requirements=None):
     else:
         stats_cache = RunCache.by_id(run_id, 'stats')
         run_stats = stats_cache.data
-    # Recalculate statistics if they are not cached or do not match the given requirements
-    if not run_stats or (requirements and requirements != requirements_cached):
+    # Recalculate statistics if they are not cached, are cached without a counter
+    # added since, or do not match the given requirements
+    if (
+        not run_stats
+        or not _has_every_counter(run_stats)
+        or (requirements and requirements != requirements_cached)
+    ):
         run_results = (
             TestIterationResult.objects.filter(test_run=run_id)
             .order_by('start')

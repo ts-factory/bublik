@@ -233,6 +233,11 @@
                         "description": "Number of iterations that terminated abnormally"
                     },
                     {
+                        "const": "untriaged",
+                        "title": "Untriaged",
+                        "description": "Number of unexpected iterations nobody has classified"
+                    },
+                    {
                         "const": "duration",
                         "title": "Duration",
                         "description": "Time spent on the package or test"

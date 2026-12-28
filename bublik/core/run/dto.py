@@ -71,6 +71,7 @@ class RunStatsValues:
     skipped: int
     skipped_unexpected: int
     abnormal: int
+    untriaged: int
 
 
 @dataclass
