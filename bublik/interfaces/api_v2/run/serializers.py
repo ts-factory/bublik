@@ -144,6 +144,7 @@ class RunStatsValuesSerializer(serializers.Serializer):
     skipped = serializers.IntegerField()
     skipped_unexpected = serializers.IntegerField()
     abnormal = serializers.IntegerField()
+    untriaged = serializers.IntegerField()
 
 
 class RunStatsCommentSerializer(serializers.Serializer):
@@ -382,6 +383,7 @@ def serialize_run_stats_values(stats: RunStatsValues):
         'skipped': stats.skipped,
         'skipped_unexpected': stats.skipped_unexpected,
         'abnormal': stats.abnormal,
+        'untriaged': stats.untriaged,
     }
 
 

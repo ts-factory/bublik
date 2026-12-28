@@ -52,6 +52,7 @@ def _run_stats() -> RunStatsResult:
             skipped=0,
             skipped_unexpected=0,
             abnormal=0,
+            untriaged=0,
         ),
         comments=[],
     )
