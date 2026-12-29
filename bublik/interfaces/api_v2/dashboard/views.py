@@ -16,6 +16,7 @@ from rest_framework.viewsets import GenericViewSet
 
 from bublik.core.config.services import ConfigServices
 from bublik.core.dashboard import DashboardService
+from bublik.core.log.s3_logs import browser_url
 from bublik.core.report.services import ReportService
 from bublik.core.run.external_links import get_sources_by_runs, is_http_url, shorten_url
 from bublik.core.utils import get_difference
@@ -341,7 +342,7 @@ class DashboardPayload:
             item.update(
                 {
                     'payload': {
-                        'url': self.sources[run.id],
+                        'url': browser_url(self.sources[run.id]),
                     },
                 },
             )

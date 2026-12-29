@@ -29,6 +29,7 @@ from bublik.core.issue import (
     IssueRuleManagementService,
 )
 from bublik.core.issue_results import IssueResultsFilters, IssueResultsService
+from bublik.core.log.s3_logs import browser_url
 from bublik.core.log.services import LogService
 from bublik.core.pagination_helpers import PaginatedResult
 from bublik.core.project import ProjectService
@@ -386,8 +387,12 @@ async def get_log_urls(result_id: int, page: int | None = None) -> dict:
 
     def _urls():
         urls = LogService.get_json_log_urls(result_id, page, request_origin=None)
+        data = LogJsonResponseSerializer(urls).data
         return {
-            **LogJsonResponseSerializer(urls).data,
+            # Without an origin the service keeps the s3:// and file:// URLs of
+            # runs Bublik serves itself, which no client can open.
+            'url': browser_url(data['url']),
+            'attachments_url': browser_url(data['attachments_url']),
             'html_url': LogService.get_html_log_url(result_id),
         }
 
