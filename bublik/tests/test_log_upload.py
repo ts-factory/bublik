@@ -499,6 +499,12 @@ class UploadApiTest(APITestCase):
         event = EventLog.objects.get()
         self.assertIn('rejected upload te_logs.tar', event.msg)
         self.assertEqual(event.severity, EventLog.SeverityChoices.ERR)
+        # It shows where imports are looked at, though no task was started.
+        (row,) = self.client.get('/api/v2/session_import/').data['results']
+        self.assertEqual(row['status'], 'FAILURE')
+        self.assertEqual(row['run_source_url'], 'upload:te_logs.tar')
+        self.assertIsNone(row['celery_task'])
+        self.assertIn('raw_log_bundle.tpxz', row['error_msg'])
 
     def test_repeated_upload_conflicts(self):
         self.mocks['exists'].return_value = True

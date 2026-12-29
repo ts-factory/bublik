@@ -56,7 +56,20 @@ class JobTaskExecutionViewSet(ListModelMixin, GenericViewSet):
 
     def list(self, request, *args, **kwargs):
         filtered_qs = self.filter_queryset(self.get_queryset())
-        task_results = JobTaskExecutionService.list_tasks(filtered_qs)
+        # Jobs that failed before a task was started have no row among the
+        # tasks, so the same filters are applied to them apart.
+        filterset = self.filterset_class(
+            request.query_params,
+            queryset=self.get_queryset(),
+            request=request,
+        )
+        filters_given = filterset.form.cleaned_data if filterset.is_valid() else None
+        job_failures = (
+            JobTaskExecutionService.filter_job_failures(**filters_given)
+            if filters_given is not None
+            else None
+        )
+        task_results = JobTaskExecutionService.list_tasks(filtered_qs, job_failures)
 
         page = self.paginate_queryset(task_results)
         serializer = self.get_serializer(

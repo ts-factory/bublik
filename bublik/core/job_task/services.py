@@ -9,12 +9,23 @@ import re
 from typing import TYPE_CHECKING
 
 from django.contrib.postgres.aggregates import ArrayAgg
-from django.db.models import DurationField, ExpressionWrapper, F
+from django.db.models import (
+    DurationField,
+    Exists,
+    ExpressionWrapper,
+    F,
+    IntegerField,
+    OuterRef,
+    UUIDField,
+    Value,
+)
 from django.db.models.functions import Coalesce, JSONObject, Now
 
 from bublik.core.exceptions import BublikAPIError, NotFoundError
 from bublik.data.models import (
+    EventLog,
     Job,
+    JobTaskExecution,
     JobTaskExecutionResult,
     TaskExecution,
 )
@@ -30,7 +41,8 @@ if TYPE_CHECKING:
 class TaskExecutionResult:
     status: str
     run_source_url: str
-    celery_task: str
+    # None for a job that failed before any task was started.
+    celery_task: str | None
     started_at: datetime | None
     finished_at: datetime | None
     runtime: timedelta | None
@@ -59,6 +71,51 @@ class JobTaskExecutionService:
             status=F('task_execution__status'),
             run_source_url=F('url'),
         )
+
+    @staticmethod
+    def list_job_failure_queryset():
+        """
+        The import jobs that failed before a task could report it: an upload
+        refused by its checks, or a path that could not be processed. Their
+        errors are events of the job's own record, the one without a task.
+        """
+        errors = EventLog.objects.filter(
+            job_task_execution=OuterRef('pk'),
+            severity=EventLog.SeverityChoices.ERR,
+        )
+        return JobTaskExecution.objects.filter(
+            Exists(errors),
+            job__name=Job.NameChoices.IMPORTRUNS,
+            task_execution__isnull=True,
+        )
+
+    @staticmethod
+    def filter_job_failures(job=None, run=None, url=None, celery_task=None, status=None):
+        """
+        The failed jobs matching the filters of the task list, or ``None`` if
+        the filters ask for what only a task has: a run, a Celery task or a
+        status other than FAILURE.
+
+        Args:
+            job: The ID of the job
+            run: The ID of the imported run
+            url: The URL the job was started with (``upload:<file>`` for an upload)
+            celery_task: Celery task UUID
+            status: Task status
+
+        Returns:
+            Queryset of JobTaskExecution, or None
+        """
+        if run is not None or celery_task is not None:
+            return None
+        if status and status != TaskExecution.StatusChoices.FAILURE:
+            return None
+        queryset = JobTaskExecutionService.list_job_failure_queryset()
+        if job is not None:
+            queryset = queryset.filter(job_id=job)
+        if url:
+            queryset = queryset.filter(job__importjob__url=url)
+        return queryset
 
     @staticmethod
     def _extract_error(event_logs: list[dict]) -> str | None:
@@ -111,20 +168,49 @@ class JobTaskExecutionService:
         return [TaskSummary(**tr) for tr in task_results]
 
     @staticmethod
-    def list_tasks(filtered_queryset) -> list[TaskExecutionResult]:
+    def list_tasks(filtered_queryset, job_failures=None) -> list[TaskExecutionResult]:
         """
         Annotate and return a list of task execution results with
         timing, event logs, and extracted error messages.
 
+        A job that failed before any task was started is listed as well, as a
+        FAILURE without a Celery task: otherwise a refused upload would leave
+        no trace where imports are looked at.
+
         Args:
             filtered_queryset: Pre-filtered queryset of JobTaskExecutionResult
+            job_failures: Pre-filtered queryset of the failed jobs' own records
+                (see filter_job_failures), or None to list tasks only
 
         Returns:
-            List of TaskExecutionResult with full task details including error_msg
+            List of TaskExecutionResult with full task details including error_msg,
+            the newest first
 
         Raises:
-            NotFoundError: if no tasks match the given parameters
+            NotFoundError: if nothing matches the given parameters
         """
+        event_logs = ArrayAgg(
+            JSONObject(
+                timestamp=F('eventlog__timestamp'),
+                facility=F('eventlog__facility'),
+                severity=F('eventlog__severity'),
+                msg=F('eventlog__msg'),
+            ),
+            ordering='eventlog__timestamp',
+        )
+        fields = (
+            'id',
+            'status',
+            'run_source_url',
+            'celery_task',
+            'started_at',
+            'finished_at',
+            'runtime',
+            'job_id',
+            'run_id',
+            'event_logs',
+        )
+
         task_results = list(
             filtered_queryset.order_by('-id')
             .annotate(
@@ -135,32 +221,37 @@ class JobTaskExecutionService:
                     - F('task_execution__started_at'),
                     output_field=DurationField(),
                 ),
-                event_logs=ArrayAgg(
-                    JSONObject(
-                        timestamp=F('eventlog__timestamp'),
-                        facility=F('eventlog__facility'),
-                        severity=F('eventlog__severity'),
-                        msg=F('eventlog__msg'),
-                    ),
-                    ordering='eventlog__timestamp',
-                ),
+                event_logs=event_logs,
             )
-            .values(
-                'status',
-                'run_source_url',
-                'celery_task',
-                'started_at',
-                'finished_at',
-                'runtime',
-                'job_id',
-                'run_id',
-                'event_logs',
-            ),
+            .values(*fields),
         )
+
+        if job_failures is not None:
+            task_results += list(
+                job_failures.annotate(
+                    status=Value(TaskExecution.StatusChoices.FAILURE.value),
+                    run_source_url=F('job__importjob__url'),
+                    celery_task=Value(None, output_field=UUIDField()),
+                    started_at=F('job__started_at'),
+                    finished_at=F('job__finished_at'),
+                    runtime=ExpressionWrapper(
+                        Coalesce(F('job__finished_at'), Now()) - F('job__started_at'),
+                        output_field=DurationField(),
+                    ),
+                    run_id=Value(None, output_field=IntegerField()),
+                    event_logs=event_logs,
+                ).values(*fields),
+            )
+            # Tasks and jobs' own records are rows of one table, so their
+            # IDs tell which came later.
+            task_results.sort(key=lambda result: result['id'], reverse=True)
 
         if not task_results:
             msg = "Tasks corresponding to the passed parameters doesn't exist"
             raise NotFoundError(msg)
+
+        for result in task_results:
+            del result['id']
 
         return [
             TaskExecutionResult(

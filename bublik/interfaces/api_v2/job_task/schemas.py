@@ -38,6 +38,10 @@ job_task_execution_viewset_schema = extend_schema_view(
         description="""
         Returns a paginated list of task execution results with full details:
         timing information, event logs, and an extracted error message for failed tasks.
+        A job that failed before any task was started -- an upload refused by its
+        checks, a path that could not be processed -- is listed as a FAILURE
+        with no Celery task and the URL the job was started with
+        (`upload:<file name>` for an upload).
         Supports filtering by job, run, URL, Celery task UUID, and status.
         """,
         responses={
