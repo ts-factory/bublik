@@ -44,10 +44,11 @@ def _resolve_issue(issue_ref, result, actor):
     if isinstance(issue_ref, int) or (isinstance(issue_ref, str) and str(issue_ref).isdigit()):
         issue = models.Issue.objects.filter(pk=int(issue_ref)).first()
         if issue is None:
-            raise ValidationError({'issue': f'Issue #{int(issue_ref)} not found.'})
+            # 'with ID', not '#': a number after '#' reads as that of a bug.
+            raise ValidationError({'issue': f'Issue with ID {int(issue_ref)} not found.'})
         if issue.project_id != result.project_id:
             raise ValidationError(
-                {'issue': f'Issue #{issue.id} belongs to a different project.'},
+                {'issue': f'Issue with ID {issue.id} belongs to a different project.'},
             )
         return issue
     try:

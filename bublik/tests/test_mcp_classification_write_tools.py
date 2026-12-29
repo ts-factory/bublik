@@ -2,6 +2,8 @@
 # Copyright (C) 2026 OKTET Labs Ltd. All rights reserved.
 """The MCP classification write tools: who may call them, and what they change."""
 
+from unittest import mock
+
 from asgiref.sync import async_to_sync
 from django.test import TestCase
 from fastmcp.exceptions import ToolError
@@ -12,6 +14,9 @@ from bublik.core.auth import bind_acting_user
 from bublik.data import models
 from bublik.mcp import tools
 from bublik.tests import classification_data as data
+
+
+TRACKERS = {'JIRA': {'name': 'Jira', 'uri': 'https://jira.example.com/browse/'}}
 
 
 def call(tool, **arguments):
@@ -34,6 +39,12 @@ class ClassificationWriteToolsTest(TestCase):
         cls.user = models.User.objects.create_user(email='u@example.com', password='pw12345!')
 
     def setUp(self):
+        trackers = mock.patch(
+            'bublik.core.config.services.ConfigServices.issue_trackers',
+            return_value=TRACKERS,
+        )
+        trackers.start()
+        self.addCleanup(trackers.stop)
         self.run_row = data.run(self.project, tags=[('kernel', '6.1')])
         self.vm = data.result(
             self.run_row,
@@ -85,6 +96,13 @@ class ClassificationWriteToolsTest(TestCase):
             )
         issue = models.Issue.objects.get(pk=outcome['issue_id'])
         assert (issue.title, issue.created_by) == ('Loss', self.user)
+        # The caller is told what was stored.
+        stored = outcome['issue']
+        assert (stored['id'], stored['bug_key'], stored['bug_url']) == (
+            issue.id,
+            'ref://JIRA/NET-1',
+            'https://jira.example.com/browse/NET-1',
+        )
         (rule,) = models.IssueRule.objects.filter(id__in=outcome['rule_ids'])
         assert (rule.verdicts, rule.tags, rule.active) == (
             ['Packet lost'],
@@ -167,6 +185,85 @@ class ClassificationWriteToolsTest(TestCase):
                     matchers=[self._matcher()],
                     **extra,
                 )
+
+    def _classify(self, **issue):
+        return self._as(
+            self.admin,
+            tools.classify_results,
+            result_ids=[self.vm.id],
+            categories=['known-issue'],
+            matchers=[self._matcher()],
+            **issue,
+        )
+
+    def test_an_issue_is_named_by_its_id_not_as_a_bug_number(self):
+        other = data.issue(self.other_project)
+        closed = data.issue(self.project, state=models.IssueState.CLOSED)
+        missing = closed.id + 1000
+        for issue_id, message in (
+            (missing, f'Issue with ID {missing} not found'),
+            (other.id, f'Issue with ID {other.id} belongs to a different project'),
+            (closed.id, f'Issue with ID {closed.id} is closed'),
+        ):
+            with pytest.raises(ValidationError, match=message):
+                self._classify(issue_id=issue_id)
+
+    def test_a_bug_is_never_lost_from_a_new_issue(self):
+        refused = [
+            ({'tracker': 'JIRA'}, 'Unknown fields of a new issue: tracker'),
+            ({'bug': 'NET-1'}, 'Unknown fields of a new issue: bug'),
+            # Not used if it were taken, so not taken: even that of the results.
+            ({'project': self.other_project.id}, 'leave project out'),
+            ({'project': self.project.id}, 'leave project out'),
+            ({'bug_key': 'NET-1'}, 'ref://TRACKER/KEY form'),
+            ({'bug_key': 42}, 'ref://TRACKER/KEY form'),
+            ({'bug_key': 'ref://jira/NET-1'}, "'jira' is not configured .* trackers .*: JIRA"),
+            # Checked as it is stored, trimmed.
+            ({'bug_key': ' ref://jira/NET-1\n'}, "'jira' is not configured"),
+        ]
+        for fields, message in refused:
+            with pytest.raises(ValidationError, match=message):
+                self._classify(new_issue={'title': 'Loss', **fields})
+        assert not models.Issue.objects.exists()
+
+        outcome = self._classify(new_issue={'title': 'Loss'})
+        assert outcome['issue']['bug_key'] is None
+
+    def test_a_missing_bug_key_is_added_to_a_classified_issue(self):
+        issue_id = self._classify(new_issue={'title': 'Loss'})['issue_id']
+
+        def set_key(bug_key):
+            return self._as(self.admin, tools.edit_issue, issue_id=issue_id, bug_key=bug_key)
+
+        with pytest.raises(ValidationError, match='not configured'):
+            set_key('ref://OTHER/1')
+        assert set_key('ref://JIRA/NET-1')['bug_key'] == 'ref://JIRA/NET-1'
+        with pytest.raises(ValidationError, match='Cannot change the bug key'):
+            set_key('ref://JIRA/NET-2')
+
+    def test_a_key_of_a_tracker_gone_from_the_config_does_not_block_an_edit(self):
+        issue = data.issue(self.project, bug_key='ref://GONE/1')
+        edited = self._as(
+            self.admin,
+            tools.edit_issue,
+            issue_id=issue.id,
+            title='Renamed',
+            bug_key='ref://GONE/1',
+        )
+        assert (edited['title'], edited['bug_url']) == ('Renamed', None)
+        # The same key once it is trimmed, so still not a change.
+        self._as(self.admin, tools.edit_issue, issue_id=issue.id, bug_key=' ref://GONE/1 ')
+        for bug_key in ('ref://GONE/2', ' ref://GONE/2 '):
+            with pytest.raises(ValidationError, match='not configured'):
+                self._as(
+                    self.admin,
+                    tools.edit_issue,
+                    project_id=self.project.id,
+                    title='New',
+                    bug_key=bug_key,
+                )
+            with pytest.raises(ValidationError, match='not configured'):
+                self._as(self.admin, tools.edit_issue, issue_id=issue.id, bug_key=bug_key)
 
     def test_a_oneoff_classification_is_taken_off_again(self):
         outcome = self._as(

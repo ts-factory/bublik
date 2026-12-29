@@ -249,7 +249,23 @@ class IssueSerializerTest(TestCase):
         data.stamp(self.result, rule)
         serializer = self._validate({'bug_key': 'ref://JIRA/FOO-1'}, instance=self.issue)
         assert serializer.errors == {}
-        serializer = self._validate({'bug_key': 'ref://JIRA/FOO-2'}, instance=self.issue)
+        for changed in ('ref://JIRA/FOO-2', '', None):
+            serializer = self._validate({'bug_key': changed}, instance=self.issue)
+            assert set(serializer.errors) == {'bug_key'}
+
+    def test_missing_bug_key_can_be_added_once_classified(self):
+        issue = data.issue(self.project, title='no key')
+        data.stamp(self.result, data.rule(issue, self.tree.ping))
+        serializer = self._validate({'bug_key': 'ref://JIRA/FOO-2'}, instance=issue)
+        assert serializer.errors == {}
+        serializer.save()
+        # Set now, so locked as any other.
+        serializer = self._validate({'bug_key': 'ref://JIRA/FOO-3'}, instance=issue)
+        assert set(serializer.errors) == {'bug_key'}
+        # Of another issue of the project.
+        other = data.issue(self.project, title='no key either')
+        data.stamp(self.result, data.rule(other, self.tree.ping))
+        serializer = self._validate({'bug_key': 'ref://JIRA/FOO-1'}, instance=other)
         assert set(serializer.errors) == {'bug_key'}
 
     def test_rules_must_fit_a_new_project(self):
