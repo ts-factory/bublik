@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2016-2023 OKTET Labs Ltd. All rights reserved.
 
+from __future__ import annotations
+
+from contextlib import contextmanager
+from contextvars import ContextVar
 from itertools import groupby
 import json
 from typing import ClassVar
@@ -24,6 +28,36 @@ from bublik.data.serializers import (
     MetaResultSerializer,
     ViewSerializer,
 )
+
+
+# The measurements and views found during the current import, by their metas
+_found_by_metas: ContextVar[dict | None] = ContextVar('found_by_metas', default=None)
+
+
+@contextmanager
+def reuse_found_measurements():
+    """
+    Find each measurement and view only once within the block. A run has many
+    values of few measurements, and finding one by its metas is costly.
+    """
+    token = _found_by_metas.set({})
+    try:
+        yield
+    finally:
+        _found_by_metas.reset(token)
+
+
+def get_or_create_by_metas(serializer_class, metas):
+    """Get or create a measurement or a view by its metas."""
+    found = _found_by_metas.get()
+    if found is None:
+        obj, _ = serialize(serializer_class, {'metas': metas}).get_or_create()
+        return obj
+
+    key = (serializer_class, json.dumps(metas, sort_keys=True))
+    if key not in found:
+        found[key], _ = serialize(serializer_class, {'metas': metas}).get_or_create()
+    return found[key]
 
 
 class Saver:
@@ -168,9 +202,7 @@ class EntryLevel(InstanceLevel, Saver):
 
     @counted('meas_obj')
     def get_measurement(self):
-        measure_serializer = serialize(MeasurementSerializer, {'metas': self.metas})
-        measurement, _ = measure_serializer.get_or_create()
-        return measurement
+        return get_or_create_by_metas(MeasurementSerializer, self.metas)
 
     def save(self, test_iter_result):
         measurement = self.get_measurement()
@@ -227,8 +259,7 @@ class ViewValueLevel(InstanceLevel, Saver):
             msg = f'More than one result found for {self.parent} for {view_type}'
             raise ValueError(msg)
 
-        view_serializer = serialize(ViewSerializer, {'metas': self.metas})
-        view, _ = view_serializer.get_or_create()
+        view = get_or_create_by_metas(ViewSerializer, self.metas)
 
         ChartView.objects.get_or_create(
             view=view,
