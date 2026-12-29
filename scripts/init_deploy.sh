@@ -12,8 +12,6 @@ ASK=true
 BUBLIK_USER=bublik
 BUBLIK_HOME_PREFIX=/opt
 BUBLIK_GIT="https://github.com/ts-factory/bublik.git"
-BUBLIK_UI_GIT="https://github.com/ts-factory/bublik-frontend.git"
-BUBLIK_DOCS_GIT="https://github.com/ts-factory/bublik-docs.git"
 BUBLIK_CONF_GIT_DEFAULT="https://github.com/ts-factory/ts-rigs-sample.git"
 TE_GIT_DEFAULT="https://github.com/ts-factory/test-environment.git"
 DB_PASSWORD="EujUmUk3Ot"
@@ -29,7 +27,8 @@ function usage () {
 	cat <<- END_OF_USAGE
 	  Usage:
 	    $(basename $0) [-h help] [-q quite] [-y no-ask] [-u user] [-d home] [-i ssh-key]
-	    [-b bublik-git-url] [-B bublik-ui-git-url] [-C bublik-conf-git-url] [-T te-git-url]
+	    [-b bublik-git-url] [-C bublik-conf-git-url] [-T te-git-url]
+	    [-B ui-releases-url] [-I docs-releases-url]
 	    [deploy options] host
 
 	  Initialise Bublik development environment on the host using the configuration.
@@ -52,11 +51,17 @@ function print_help () {
 	                        (default is ${BUBLIK_HOME_PREFIX}/\$user)
 	    -i ssh-key          SSH key to use
 	    -b bublik-git-url   bublik Git repository URL
-	    -B bublik-ui-url    bublik UI Git repository URL
 	    -C bublik-conf-url  bublik configuration Git repository URL
 	                        (if you want to use default configurations, use -C default)
 	    -T te-git-url       OKTET Labs Test Environment Git repo URL
 	                        (if you want to use default TE, use -T default)
+	    -B ui-releases-url  where to download Bublik UI releases from,
+	                        e.g. a mirror of
+	                        https://github.com/ts-factory/bublik-ui/releases
+	    -I docs-releases-url
+	                        where to download Bublik documentation releases from,
+	                        e.g. a mirror of
+	                        https://github.com/ts-factory/bublik-release/releases
 	END_OF_HELP
 }
 
@@ -79,7 +84,7 @@ function step() {
 
 DEFAULT_ARGS=()
 
-while getopts "hqyu:d:i:b:B:C:T:a:k:p:s:F:N:U:W:H:P:c:I:D" OPTION; do
+while getopts "hqyu:d:i:b:C:T:k:p:s:F:N:U:W:H:P:c:B:I:" OPTION; do
 	case $OPTION in
 		h) print_help ; exit ;;
 		q)
@@ -100,8 +105,6 @@ while getopts "hqyu:d:i:b:B:C:T:a:k:p:s:F:N:U:W:H:P:c:I:D" OPTION; do
 			fi
 			;;
 		b) BUBLIK_GIT=${OPTARG} ;;
-		B) BUBLIK_UI_GIT=${OPTARG} ;;
-		I) BUBLIK_DOCS_GIT=${OPTARG} ;;
 		C)
 			if [ "${OPTARG}" = "default" ] ; then
 				BUBLIK_CONF_GIT="${BUBLIK_CONF_GIT_DEFAULT}"
@@ -119,7 +122,7 @@ while getopts "hqyu:d:i:b:B:C:T:a:k:p:s:F:N:U:W:H:P:c:I:D" OPTION; do
 			;;
 		k) LOGS_KEYTAB=${OPTARG} ;;
 		W) DB_PASSWORD="${OPTARG}" ;;
-		a | p | s | F | N | U | H | P | c | D)
+		p | s | F | N | U | H | P | c | B | I)
 			OPTS+=(-${OPTION} "${OPTARG}")
 			;;
 		?) usage ; exit 1 ;;
@@ -207,16 +210,6 @@ if test -n "${BUBLIK_GIT}" ; then
 	ssh -t "${BUBLIK_USER}@${BUBLIK_HOST}" "git clone ${BUBLIK_GIT} bublik"
 fi
 
-if test -n "${BUBLIK_UI_GIT}" ; then
-	step "Clone Bublik UI Git repo ${BUBLIK_UI_GIT}" &&
-	ssh -t "${BUBLIK_USER}@${BUBLIK_HOST}" "git clone ${BUBLIK_UI_GIT} bublik-ui"
-fi
-
-if test -n "${BUBLIK_DOCS_GIT}" ; then
-	step "Clone Bublik docs Git repo ${BUBLIK_DOCS_GIT}" &&
-	ssh -t "${BUBLIK_USER}@${BUBLIK_HOST}" "git clone ${BUBLIK_DOCS_GIT} bublik-docs"
-fi
-
 if test -n "${BUBLIK_CONF_GIT}" ; then
 	step "Clone Bublik configurations Git repo ${BUBLIK_CONF_GIT}" &&
 	ssh -t "${BUBLIK_USER}@${BUBLIK_HOST}" "git clone ${BUBLIK_CONF_GIT} bublik-conf"
@@ -234,8 +227,17 @@ fi
 # is imported. It is optional and no kerberos auth will be used
 # if a keytab is not provided.
 
-step "Run Bublik deploy script" &&
-ssh -t "${BUBLIK_USER}@${BUBLIK_HOST}" ./bublik/scripts/deploy "${OPTS[@]}"
+# The sudo rights below are to be purged even if the deploy is stopped
+DEPLOY_RC=0
+if step "Run Bublik deploy script" ; then
+	ssh -t "${BUBLIK_USER}@${BUBLIK_HOST}" ./bublik/scripts/deploy "${OPTS[@]}" ||
+		DEPLOY_RC=$?
+fi
 
 step "Purge Bublik user sudo rights" &&
 ssh "root@${BUBLIK_HOST}" "rm -f /etc/sudoers.d/\"${BUBLIK_USER}\""
+
+if [ "${DEPLOY_RC}" -ne 0 ] ; then
+	echo "Bublik deploy script failed on ${BUBLIK_HOST}" >&2
+	exit "${DEPLOY_RC}"
+fi

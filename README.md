@@ -45,18 +45,25 @@ Full documentation is available [here](https://ts-factory.github.io/bublik-relea
 3. Check to NGINX settings in /etc/nginx/sites-available/bublik:
 
     ```
-    location ^~ /v2/assets/ {
-        alias /opt/bublik/bublik-ui/dist/bublik/assets/;
+    location ^~ /bublik/v2/assets/ {
+        alias /opt/bublik/releases/bublik-ui/assets/;
         add_header Cache-Control "public, max-age=31536000, immutable";
     }
 
-    location /v2/ {
-        alias /opt/bublik/bublik-ui/dist/bublik/;
+    location /bublik/v2/ {
+        alias /opt/bublik/releases/bublik-ui/;
         index index.html;
-        try_files $uri /v2/index.html;
+        try_files $uri /bublik/v2/index.html;
         add_header Cache-Control "no-cache";
+
+        sub_filter '<base href="/v2/" />' '<base href="/bublik/v2/" />';
+        sub_filter_once on;
     }
     ```
+
+    `/bublik` here is the default URL prefix (`-p` option). One UI build serves
+    every prefix, and `sub_filter` puts the prefix of the deployment into its
+    `index.html`.
 
 ## Development
 

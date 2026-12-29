@@ -13,6 +13,7 @@ import threading
 import time
 import unicodedata
 
+from bublik.core.static_site import DOCS_URL_PREFIX_PLACEHOLDER
 from bublik.mcp.docs.models import (
     SCOPE_BLOG,
     SCOPE_DOCS,
@@ -225,8 +226,11 @@ def web_path_for(root: Path, md_file: Path) -> str:
     return rel.as_posix()
 
 
-def parse_page(root: Path, md_file: Path) -> DocPage:
-    cleaned = TOC_RE.sub('', md_file.read_text(encoding='utf-8'))
+def parse_page(root: Path, md_file: Path, url_prefix: str = '') -> DocPage:
+    # The pages are built for every deployment: their links carry a
+    # placeholder where the URL prefix of this one belongs.
+    text = md_file.read_text(encoding='utf-8').replace(DOCS_URL_PREFIX_PLACEHOLDER, url_prefix)
+    cleaned = TOC_RE.sub('', text)
     lines = cleaned.splitlines()
     title, body = _extract_title(lines)
     if title is None:
@@ -281,12 +285,17 @@ def compute_signature(files: list[Path]) -> tuple:
     )
 
 
-def build_index(root: Path, files: list[Path], signature: tuple) -> DocsIndex:
+def build_index(
+    root: Path,
+    files: list[Path],
+    signature: tuple,
+    url_prefix: str = '',
+) -> DocsIndex:
     pages: dict[str, DocPage] = {}
     vocabulary: set[str] = set()
     for md_file in files:
         try:
-            page = parse_page(root, md_file)
+            page = parse_page(root, md_file, url_prefix)
         except (OSError, UnicodeDecodeError):
             logger.warning('skipping unreadable documentation page %s', md_file, exc_info=True)
             continue
@@ -301,17 +310,22 @@ def build_index(root: Path, files: list[Path], signature: tuple) -> DocsIndex:
     )
 
 
-_CACHE: dict[Path, DocsIndex] = {}
+_CACHE: dict[tuple[Path, str], DocsIndex] = {}
 _LOCK = threading.Lock()
 
 
-def get_index(root: Path) -> DocsIndex:
-    """The index for ``root``; the tree is rechecked every ``CHECK_INTERVAL_SECONDS``."""
+def get_index(root: Path, url_prefix: str = '') -> DocsIndex:
+    """The index for ``root``; the tree is rechecked every ``CHECK_INTERVAL_SECONDS``.
+
+    ``url_prefix`` is the path the server is deployed at, ``/bublik`` or ``''``
+    for the site root: the links in the pages are written with it.
+    """
     root = Path(root)
+    key = (root, url_prefix)
     if not root.is_dir():
         raise DocsUnavailableError(root)
     with _LOCK:
-        cached = _CACHE.get(root)
+        cached = _CACHE.get(key)
         now = time.monotonic()
         if cached is not None and now - cached.checked_at < CHECK_INTERVAL_SECONDS:
             return cached
@@ -321,10 +335,10 @@ def get_index(root: Path) -> DocsIndex:
             cached.checked_at = now
             return cached
         if not files:
-            _CACHE.pop(root, None)
+            _CACHE.pop(key, None)
             raise DocsUnavailableError(root)
-        index = build_index(root, files, signature)
-        _CACHE[root] = index
+        index = build_index(root, files, signature, url_prefix)
+        _CACHE[key] = index
         logger.info('indexed %d documentation pages under %s', len(index.pages), root)
         return index
 

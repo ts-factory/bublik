@@ -11,6 +11,7 @@ from urllib.parse import quote
 from django.conf import settings
 from rest_framework.exceptions import ValidationError
 
+from bublik.core.static_site import url_prefix_path
 from bublik.mcp.docs.index import get_index
 from bublik.mcp.docs.models import (
     SCOPE_ALL,
@@ -34,7 +35,7 @@ def _load_index() -> DocsIndex:
     root = str(getattr(settings, 'BUBLIK_DOCS_STATIC', '') or '').strip()
     if not root:
         raise DocsUnavailableError(root)
-    return get_index(Path(root))
+    return get_index(Path(root), url_prefix_path())
 
 
 def build_url(web_path: str, anchor: str = '') -> str:
@@ -42,8 +43,7 @@ def build_url(web_path: str, anchor: str = '') -> str:
 
     With an ``anchor`` the URL points at that section of the page.
     """
-    prefix = settings.URL_PREFIX.strip('/')
-    base = f'/{prefix}/docs' if prefix else '/docs'
+    base = f'{url_prefix_path()}/docs'
     path = f'{base}/{web_path}' if web_path else f'{base}/'
     fqdn = getattr(settings, 'BUBLIK_FQDN', '').strip().rstrip('/')
     fragment = f'#{quote(anchor)}' if anchor else ''

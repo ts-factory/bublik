@@ -20,17 +20,17 @@ import logging
 # Build paths inside the project like this: os.path.join(BASE_DIR, ...)
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# Bublik UI repo location
+# Bublik UI location: the build of one release, made for every URL prefix
 BUBLIK_UI_DIR = '${BUBLIK_UI_DIR}'
 
 # Bublik UI static location
-BUBLIK_UI_STATIC = '${BUBLIK_UI_DIR}/dist/${BUBLIK_UI_APP}'
+BUBLIK_UI_STATIC = BUBLIK_UI_DIR
 
-# Bublik documentation repo location
+# Bublik documentation location: the build of one release, as the UI
 BUBLIK_DOCS_DIR = '${BUBLIK_DOCS_DIR}'
 
 # Bublik documentation static location
-BUBLIK_DOCS_STATIC = '${BUBLIK_DOCS_DIR}/dist/${BUBLIK_DOCS_DIST}'
+BUBLIK_DOCS_STATIC = BUBLIK_DOCS_DIR
 
 # Bublik host for urls i.e.'http://bublik'
 BUBLIK_HOST = '${BUBLIK_HOST}'

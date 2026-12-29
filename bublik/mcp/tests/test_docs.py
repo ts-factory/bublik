@@ -190,6 +190,17 @@ class TestParsing:
         assert page.title == 'Release v0.1.1'
         assert page.headings == ['Highlights', 'Run Diff']
 
+    def test_links_get_the_url_prefix_of_the_deployment(self, tmp_path):
+        page_file = tmp_path / 'runs.md'
+        page_file.write_text(
+            '# Runs\n\n![List](/__bublik_url_prefix__/docs/img/list.webp)\n',
+            encoding='utf-8',
+        )
+        at_root = parse_page(tmp_path, page_file)
+        prefixed = parse_page(tmp_path, page_file, '/bublik')
+        assert '](/docs/img/list.webp)' in at_root.markdown
+        assert '](/bublik/docs/img/list.webp)' in prefixed.markdown
+
     def test_h1_after_an_admonition_is_the_title(self, tmp_path):
         page_file = tmp_path / 'development.md'
         page_file.write_text(
@@ -364,6 +375,12 @@ class TestCache:
         assert get_index(docs_root) is first
         first.checked_at = 0  # force a signature check
         assert get_index(docs_root) is first
+
+    def test_each_url_prefix_has_its_own_index(self, docs_root):
+        at_root = get_index(docs_root)
+        prefixed = get_index(docs_root, '/bublik')
+        assert prefixed is not at_root
+        assert get_index(docs_root, '/bublik') is prefixed
 
     def test_changed_file_rebuilds_the_index(self, docs_root):
         first = get_index(docs_root)
