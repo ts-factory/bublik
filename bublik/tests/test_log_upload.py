@@ -495,6 +495,21 @@ class UploadApiTest(APITestCase):
         self.post(project=self.project.id, force='true')
         self.assertTrue(self.mocks['schedule_runs'].call_args.kwargs['force'])
 
+    def test_a_force_value_that_is_not_a_boolean_is_refused(self):
+        self.login(self.admin)
+        for force in ('maybe', '1', '"true"'):
+            with self.subTest(force=force):
+                response = self.post(project=self.project.id, force=force)
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn('force', response.data['messages'])
+        self.mocks['upload_fileobj'].assert_not_called()
+        # The import by URL reads the value the same way.
+        response = self.client.post(
+            '/api/v2/importruns/source/?url=https://logs.example/logs/run/&force=maybe',
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('force', response.data['messages'])
+
     def test_anonymous_and_non_admin_callers_are_refused(self):
         self.assertEqual(self.post().status_code, status.HTTP_403_FORBIDDEN)
         self.login(self.user)

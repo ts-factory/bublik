@@ -31,12 +31,16 @@ def parser_type_url(s):
 
 
 def parser_type_force(s):
-    s = json.loads(s.lower())
-    if not isinstance(s, bool):
+    try:
+        force = json.loads(s.lower())
+    except ValueError:
+        # Not JSON at all ("maybe"), which is no more a boolean than a number is.
+        force = None
+    if not isinstance(force, bool):
         msg = f'Invalid force parameter format: {s}'
         raise ArgumentTypeError(msg)
 
-    return s
+    return force
 
 
 def parser_type_tags(param_tags):
