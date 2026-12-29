@@ -71,6 +71,77 @@ AI_CHAT_ENABLED = '${AI_CHAT_ENABLED}'.lower() in ('1', 'true', 'yes')
 AI_CHAT_WRITE_TOOLS_ENABLED = '${AI_CHAT_WRITE_TOOLS_ENABLED}'.lower() in ('1', 'true', 'yes')
 MCP_WRITE_TOOLS_ENABLED = '${MCP_WRITE_TOOLS_ENABLED}'.lower() in ('1', 'true', 'yes')
 
+# Live logs: a test run publishes its raw log while it runs (see
+# TE's scripts/te_live_publish), and Bublik shows its results and log pages before the
+# run ends, then hands it over to its final logs once they are imported. Raw
+# logs of runs in flight are kept in LIVE_LOGS_DIR, which gunicorn and the
+# celery workers must both reach, and log pages are generated from them with
+# TE's rgt-* tools, which must be on PATH (TE_BASE). The nginx template passes
+# uploads to importruns/live/ unbuffered, up to the chunk size.
+LIVE_LOGS_ENABLED = '${LIVE_LOGS_ENABLED}'.lower() in ('1', 'true', 'yes')
+LIVE_LOGS_DIR = '${LIVE_LOGS_DIR}' or os.path.join(BASE_DIR, 'live-logs')
+# Largest raw log of one run, and of all runs in flight together (0: no cap),
+# in bytes. An upload past the run's cap is refused with 413 and the publisher
+# stops for that run; one past the total, or leaving less than
+# LIVE_LOGS_MIN_FREE bytes free on the disk (0: no floor), with 507, and the
+# publisher tries again later. A run takes its log gzip-compressed (about a
+# quarter of it) and an index of 30 bytes per record; with LIVE_LOGS_STORAGE
+# 's3', the spool disk keeps only the index.
+LIVE_LOGS_MAX_RUN_SIZE = int(os.getenv('LIVE_LOGS_MAX_RUN_SIZE', str(4 * 1024**3)))
+LIVE_LOGS_MAX_TOTAL_SIZE = int(os.getenv('LIVE_LOGS_MAX_TOTAL_SIZE', '0'))
+LIVE_LOGS_MIN_FREE = int(os.getenv('LIVE_LOGS_MIN_FREE', str(2 * 1024**3)))
+# Largest single upload, uncompressed, and how often publishers send one, in
+# seconds. LIVE_LOGS_CHUNK_MAX is set in general.conf, which nginx's
+# client_max_body_size for uploads is made from too.
+LIVE_LOGS_CHUNK_MAX = int(os.getenv('LIVE_LOGS_CHUNK_MAX') or 64 * 1024**2)
+LIVE_LOGS_INTERVAL = int(os.getenv('LIVE_LOGS_INTERVAL', '3'))
+# Generated pages of a run are deleted once unused for this many seconds.
+LIVE_LOGS_CACHE_TTL = int(os.getenv('LIVE_LOGS_CACHE_TTL', '3600'))
+# A run with no upload for LIVE_LOGS_STALE_AFTER seconds is closed as
+# interrupted; the raw log of a run that has ended, or was closed, is deleted
+# LIVE_LOGS_RETENTION seconds after its last upload if its final logs never
+# come. The longest a log page may take to generate, in seconds.
+LIVE_LOGS_STALE_AFTER = int(os.getenv('LIVE_LOGS_STALE_AFTER', str(12 * 3600)))
+LIVE_LOGS_RETENTION = int(os.getenv('LIVE_LOGS_RETENTION', str(7 * 24 * 3600)))
+LIVE_LOGS_GENERATION_TIMEOUT = int(os.getenv('LIVE_LOGS_GENERATION_TIMEOUT', '600'))
+# How many log pages of live runs gunicorn makes at once, and for how many
+# requests the newest rows of tests, over all its workers (0: no limit). Each
+# takes a CPU while it is made; the rest are answered 503 and ask again.
+LIVE_LOGS_PAGE_SLOTS = int(os.getenv('LIVE_LOGS_PAGE_SLOTS', '2'))
+LIVE_LOGS_TAIL_SLOTS = int(os.getenv('LIVE_LOGS_TAIL_SLOTS', '2'))
+# How uploads are imported: 'background' answers an upload once its bytes are
+# in the spool and leaves their import to a celery task (live_logs.import),
+# one at a time per run; 'inline' imports them before answering, which holds a
+# gunicorn worker for as long. The tasks go to LIVE_LOGS_IMPORT_QUEUE, or to
+# celery's default queue, where they wait behind final imports; a worker of
+# their own (celery worker -Q <queue>, with the spool) keeps the two apart. A
+# task imports at most LIVE_LOGS_IMPORT_BATCH bytes of log per transaction. A
+# task starts LIVE_LOGS_IMPORT_DELAY seconds after it is queued, and takes the
+# uploads of the run that came meanwhile; while tasks start late, the delay
+# grows up to LIVE_LOGS_IMPORT_DELAY_MAX, so results get older under load
+# instead of the host busier.
+LIVE_LOGS_IMPORT = os.getenv('LIVE_LOGS_IMPORT', 'background')
+LIVE_LOGS_IMPORT_QUEUE = os.getenv('LIVE_LOGS_IMPORT_QUEUE', '')
+LIVE_LOGS_IMPORT_BATCH = int(os.getenv('LIVE_LOGS_IMPORT_BATCH', str(16 * 1024**2)))
+LIVE_LOGS_IMPORT_DELAY = int(os.getenv('LIVE_LOGS_IMPORT_DELAY', '5'))
+LIVE_LOGS_IMPORT_DELAY_MAX = int(os.getenv('LIVE_LOGS_IMPORT_DELAY_MAX', '30'))
+# Where the bytes of live logs are kept: 'local', as compressed chunks in each
+# run's directory under LIVE_LOGS_DIR, or 's3', as objects in
+# LIVE_LOGS_S3_BUCKET of the S3 storage at S3_ENDPOINT_URL (S3_ACCESS_KEY,
+# S3_SECRET_KEY, S3_REGION), created if missing; LIVE_LOGS_DIR then keeps only
+# each run's index and log pages. With 's3', LIVE_LOGS_S3_UPLOAD_ENDPOINT, the
+# S3 URL engine hosts can reach, lets publishers put chunks in the bucket
+# themselves with URLs Bublik signs (te_live_publish --upload=s3), good for
+# LIVE_LOGS_S3_UPLOAD_EXPIRY seconds. A run keeps the store, bucket and
+# prefix it started with: changing them applies to new runs. A process keeps
+# up to LIVE_LOGS_CHUNK_CACHE bytes of chunks it has read.
+LIVE_LOGS_STORAGE = os.getenv('LIVE_LOGS_STORAGE', 'local')
+LIVE_LOGS_S3_BUCKET = os.getenv('LIVE_LOGS_S3_BUCKET', 'bublik-live-logs')
+LIVE_LOGS_S3_PREFIX = os.getenv('LIVE_LOGS_S3_PREFIX', '')
+LIVE_LOGS_S3_UPLOAD_ENDPOINT = os.getenv('LIVE_LOGS_S3_UPLOAD_ENDPOINT', '')
+LIVE_LOGS_S3_UPLOAD_EXPIRY = int(os.getenv('LIVE_LOGS_S3_UPLOAD_EXPIRY', '300'))
+LIVE_LOGS_CHUNK_CACHE = int(os.getenv('LIVE_LOGS_CHUNK_CACHE', str(64 * 1024**2)))
+
 ALLOWED_HOSTS = ['*']
 
 # For debug panel. Note, that you might need

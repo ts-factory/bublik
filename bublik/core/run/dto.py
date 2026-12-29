@@ -60,6 +60,8 @@ class RunDetailsResult:
     labels: list[str]
     special_categories: list[RunSpecialCategory]
     configuration: str | None
+    # The run's logs are served from the live logs spool.
+    live_logs: bool = False
 
 
 @dataclass
@@ -84,10 +86,10 @@ class RunStatsComment:
 @dataclass
 class RunStatsResult:
     result_id: int
-    exec_seqno: int
+    exec_seqno: int | None
     parent_id: int | None
     type: str
-    test_id: int
+    test_id: int | None
     test_name: str
     period: str
     path: list[str]
@@ -96,6 +98,12 @@ class RunStatsResult:
     stats: RunStatsValues
     comments: list[RunStatsComment]
     duration: timedelta | None = None
+    # In the plan of a run still going, not started yet: the result ID is
+    # below zero, and there is no result, test or log behind it.
+    planned: bool = False
+    # Test iterations in the plan, not started yet, that the node stands for
+    # or has in it.
+    planned_tests: int = 0
 
 
 @dataclass

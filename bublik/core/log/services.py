@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from http import HTTPStatus
+import json
 import os.path
 from typing import TYPE_CHECKING
 
@@ -11,10 +12,20 @@ from django.conf import settings
 import requests
 from rest_framework.exceptions import ValidationError
 
-from bublik.core.exceptions import BadGatewayError, UnprocessableEntityError
+from bublik.core.exceptions import (
+    BadGatewayError,
+    BublikAPIError,
+    NotFoundError,
+    UnprocessableEntityError,
+)
+
+# A module, not its names: bublik.core.live_logs.pages imports this package.
+from bublik.core.live_logs import pages as live_pages
 from bublik.core.log.dto import LogContentDTO, LogUrlsDTO
+from bublik.core.log.tools import RETRY_AFTER, LogBusyError, LogGenerationError
 from bublik.core.result.services import ResultService
 from bublik.core.run.external_links import get_result_log, get_sources
+from bublik.core.run.tests_organization import get_run_root
 from bublik.core.url import get_url
 
 
@@ -55,6 +66,17 @@ class LogService:
                 raise UnprocessableEntityError(msg)
 
         result = ResultService.get_result(result_id)
+
+        # A run whose logs are still being uploaded is served from the spool.
+        spool = live_pages.live_spool(get_run_root(result))
+        if spool is not None:
+            origin = None
+            if request_origin:
+                protocol = 'https' if settings.SECURE_HTTP else 'http'
+                origin = f'{protocol}://{request_origin}'
+            url = live_pages.page_url(spool, 'json', live_pages.page_name(result, page), origin)
+            return LogUrlsDTO(url=url, attachments_url=None)
+
         run_source_link = get_sources(result)
 
         if not run_source_link:
@@ -92,12 +114,14 @@ class LogService:
         return LogUrlsDTO(url=url, attachments_url=attachments_url)
 
     @staticmethod
-    def get_html_log_url(result_id: int) -> str | None:
+    def get_html_log_url(result_id: int, origin: str | None = None) -> str | None:
         """
         Get HTML log URL for a result.
 
         Args:
             result_id: The ID of the test result
+            origin: Bublik's ``scheme://host`` as the client sees it, to make
+                the URL of a live run's page absolute
 
         Returns:
             URL string or None if not available
@@ -106,6 +130,9 @@ class LogService:
             NotFoundError: if result not found
         """
         result = ResultService.get_result(result_id)
+        spool = live_pages.live_spool(get_run_root(result))
+        if spool is not None:
+            return live_pages.page_url(spool, 'html', live_pages.page_name(result), origin)
         return get_result_log(result)
 
     @staticmethod
@@ -149,6 +176,32 @@ class LogService:
             raise ValidationError(msg) from e
 
     @staticmethod
+    def fetch_live_log_content(spool, result_id: int, page: int | None = None) -> JsonValue:
+        """Read the JSON log page of a result of a live run."""
+        name = live_pages.page_name(ResultService.get_result(result_id), page)
+        try:
+            item = live_pages.open_page(spool, f'json/{name}.json')
+        except FileNotFoundError as error:
+            msg = 'the live logs of this run are gone: its final logs are imported'
+            raise NotFoundError(msg) from error
+        except LogBusyError as error:
+            busy = BublikAPIError(error.message, status_code=HTTPStatus.SERVICE_UNAVAILABLE)
+            # Answered with Retry-After, as REST framework does for throttling.
+            busy.wait = RETRY_AFTER
+            raise busy from error
+        except LogGenerationError as error:
+            raise BadGatewayError(error.message) from error
+        if item is None:
+            return None
+        try:
+            return json.loads(item.stream.read())
+        except ValueError as e:
+            msg = f'Error parsing JSON: {e!s}'
+            raise ValidationError(msg) from e
+        finally:
+            item.stream.close()
+
+    @staticmethod
     def get_log_json(result_id: int, page: int | None = None) -> LogContentDTO:
         """
         Fetch and return actual JSON log content.
@@ -168,6 +221,11 @@ class LogService:
         urls = LogService.get_json_log_urls(result_id, page, request_origin=None)
 
         result = LogContentDTO(urls=urls)
+
+        spool = live_pages.live_spool(get_run_root(ResultService.get_result(result_id)))
+        if spool is not None:
+            result.log = LogService.fetch_live_log_content(spool, result_id, page)
+            return result
 
         # Fetch log content
         if urls.url:

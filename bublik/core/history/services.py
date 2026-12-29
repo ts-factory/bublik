@@ -161,8 +161,12 @@ class HistoryService:
         if not runs_results.exists():
             return TestIterationResult.objects.none(), from_date_obj, to_date_obj
 
-        # Step 4: Filter test results by runs
-        test_results = TestIterationResult.objects.filter(test_run__in=runs_results_ids)
+        # Step 4: Filter test results by runs. A test still running in a live
+        # run has no obtained result yet, so it is left out until it ends.
+        test_results = TestIterationResult.objects.filter(
+            test_run__in=runs_results_ids,
+            finish__isnull=False,
+        )
 
         # Step 5: Apply iteration filters
         test_results = HistoryService._apply_iteration_filters(

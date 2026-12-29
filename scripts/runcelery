@@ -8,3 +8,14 @@ cd "${BUBLIK_SRC}"
 celery -A ${CELERY_APP} worker \
   --max-tasks-per-child ${CELERYD_MAX_TASKS_PER_CHILD} \
   -l ${CELERY_LOG_LEVEL} ${CELERY_OPTS}&
+
+# The imports of live logs have a worker of their own, so that they and the
+# final imports never wait for each other. They come every few seconds per
+# run: a process is kept for many. It yields the CPU to the rest of Bublik.
+if [[ "${LIVE_LOGS_ENABLED,,}" =~ ^(1|true|yes)$ && -n "${LIVE_LOGS_IMPORT_QUEUE}" ]] ; then
+  nice -n 5 celery -A ${CELERY_APP} worker \
+    -n live@%h -Q "${LIVE_LOGS_IMPORT_QUEUE}" \
+    -c "${LIVE_LOGS_IMPORT_WORKERS:-2}" --prefetch-multiplier 1 \
+    --max-tasks-per-child 1000 --max-memory-per-child 1048576 \
+    -l ${CELERY_LOG_LEVEL}&
+fi

@@ -1,10 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2016-2023 OKTET Labs Ltd. All rights reserved.
 
+from concurrent.futures import ThreadPoolExecutor
 import logging
 from pprint import pformat
+import time
+from unittest import mock
 
+from django.db import connection
 from django.test import TestCase
+import psycopg2
 
 from bublik.core.shortcuts import serialize
 from bublik.data import models
@@ -118,3 +123,125 @@ class HashSystemTest(TestCase):
 
         self.assertListEqual(hashes_before_update, hashes_after_update, msg='PASS')
         logger.info('PASSED')
+
+
+class ConcurrentCreateTest(TestCase):
+    """
+    Another import commits the same hashed object while this one makes it:
+    the unique hash fails this insert, and the object made is taken instead.
+    """
+
+    table = 'bublik_meta'
+
+    def make_serializer(self):
+        return serialize(
+            MetaSerializer,
+            {'name': 'CFG', 'type': 'label', 'value': f'concurrent-{self._testMethodName}'},
+        )
+
+    def columns(self):
+        """The columns of the object the other import inserts."""
+        data = self.serializer.validated_data_and_hash
+        return {k: data[k] for k in ('name', 'type', 'value', 'comment', 'hash')}
+
+    def setUp(self):
+        self.serializer = self.make_serializer()
+        self.hash = self.serializer.validated_data_and_hash['hash']
+
+    def insert_elsewhere(self, other):
+        """Insert the same object on another connection, leaving it uncommitted."""
+        columns = self.columns()
+        with other.cursor() as cursor:
+            cursor.execute(
+                f'INSERT INTO {self.table} ({", ".join(columns)}) '
+                f'VALUES ({", ".join(["%s"] * len(columns))}) RETURNING id',
+                list(columns.values()),
+            )
+            object_id = cursor.fetchone()[0]
+        self.addCleanup(self.delete_elsewhere, object_id)
+        return object_id
+
+    def commit_elsewhere(self):
+        """Insert the same object on a connection of its own, and commit it."""
+        other = psycopg2.connect(**connection.get_connection_params())
+        try:
+            with other:
+                return self.insert_elsewhere(other)
+        finally:
+            other.close()
+
+    def delete_elsewhere(self, object_id):
+        other = psycopg2.connect(**connection.get_connection_params())
+        try:
+            with other, other.cursor() as cursor:
+                cursor.execute(f'DELETE FROM {self.table} WHERE id = %s', [object_id])
+        finally:
+            other.close()
+
+    def test_an_object_committed_after_the_lookup_is_taken(self):
+        create = self.serializer.create_or_take
+        made_elsewhere = []
+
+        def lose_the_race_then_create(*args):
+            made_elsewhere.append(self.commit_elsewhere())
+            return create(*args)
+
+        with mock.patch.object(self.serializer, 'create_or_take', lose_the_race_then_create):
+            obj, created = self.serializer.get_or_create()
+
+        self.assertFalse(created)
+        self.assertEqual(obj.id, made_elsewhere[0])
+        # The transaction is still usable.
+        model = self.serializer.Meta.model
+        self.assertEqual(model.objects.filter(hash=self.hash).count(), 1)
+
+    def test_an_object_another_import_is_making_is_waited_for(self):
+        other = psycopg2.connect(**connection.get_connection_params())
+        self.addCleanup(other.close)
+        object_id = self.insert_elsewhere(other)
+        # Only this test's own wait counts, the server may have others.
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT pg_backend_pid()')
+            waiting_pid = cursor.fetchone()[0]
+
+        def commit_once_waited_for():
+            deadline = time.monotonic() + 5
+            with other.cursor() as cursor:
+                while time.monotonic() < deadline:
+                    cursor.execute(
+                        'SELECT count(*) FROM pg_locks WHERE NOT granted AND pid = %s',
+                        [waiting_pid],
+                    )
+                    if cursor.fetchone()[0]:
+                        break
+                    time.sleep(0.05)
+            other.commit()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            committing = pool.submit(commit_once_waited_for)
+            obj, created = self.serializer.get_or_create()
+            committing.result()
+
+        self.assertFalse(created)
+        self.assertEqual(obj.id, object_id)
+
+    def test_an_earlier_empty_lookup_in_the_transaction_is_not_trusted(self):
+        # The import looked the object up earlier in its transaction, and
+        # django-cachalot (when installed) keeps that empty answer.
+        self.assertIsNone(self.serializer.get_or_none(hash=self.hash))
+        object_id = self.commit_elsewhere()
+
+        obj, created = self.serializer.get_or_create()
+
+        self.assertFalse(created)
+        self.assertEqual(obj.id, object_id)
+
+
+class ConcurrentExpectationCreateTest(ConcurrentCreateTest):
+    table = 'bublik_expectation'
+
+    def make_serializer(self):
+        return serialize(ExpectationSerializer, gen_expectation_data())
+
+    def columns(self):
+        return {'hash': self.hash}

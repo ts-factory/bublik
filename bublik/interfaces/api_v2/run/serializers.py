@@ -154,11 +154,13 @@ class RunStatsCommentSerializer(serializers.Serializer):
 
 
 class RunStatsNodeSerializer(serializers.Serializer):
-    result_id = serializers.IntegerField()
-    exec_seqno = serializers.IntegerField()
+    result_id = serializers.IntegerField(
+        help_text='Below zero for a planned node, which has no result',
+    )
+    exec_seqno = serializers.IntegerField(allow_null=True)
     parent_id = serializers.IntegerField(allow_null=True)
     type = serializers.CharField()
-    test_id = serializers.IntegerField()
+    test_id = serializers.IntegerField(allow_null=True)
     test_name = serializers.CharField()
     period = serializers.CharField()
     duration = serializers.DurationField(
@@ -176,6 +178,12 @@ class RunStatsNodeSerializer(serializers.Serializer):
     )
     stats = RunStatsValuesSerializer()
     comments = RunStatsCommentSerializer(many=True)
+    planned = serializers.BooleanField(
+        help_text=('In the execution plan of a run that has not finished, not started yet'),
+    )
+    planned_tests = serializers.IntegerField(
+        help_text='Test iterations in the plan, not started yet, the node stands for or has',
+    )
 
 
 class RunStatsResponseSerializer(serializers.Serializer):
@@ -370,6 +378,7 @@ def serialize_run_details(run_details: RunDetailsResult):
             run_details.special_categories,
         ),
         'configuration': run_details.configuration,
+        'live_logs': run_details.live_logs,
     }
 
 
@@ -412,6 +421,8 @@ def serialize_run_stats_result(stats: RunStatsResult | None):
         'children': [serialize_run_stats_result(child) for child in stats.children],
         'stats': serialize_run_stats_values(stats.stats),
         'comments': [serialize_run_stats_comment(comment) for comment in stats.comments],
+        'planned': stats.planned,
+        'planned_tests': stats.planned_tests,
     }
 
 

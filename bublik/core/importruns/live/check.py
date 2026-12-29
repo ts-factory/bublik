@@ -3,9 +3,12 @@
 
 from datetime import timedelta
 import logging
+import os
 
 from bublik.core.cache import RunCache
 from bublik.core.importruns import ImportMode
+from bublik.core.live_logs import config
+from bublik.core.live_logs.spool import RUNS
 from bublik.core.run.objects import set_run_status
 from bublik.data.models.result import TestIterationResult
 
@@ -22,6 +25,17 @@ def livelog_check_run_timeout(run):
 
     # No need to check an offline run
     if run.import_mode != ImportMode.LIVE:
+        return False
+
+    # A run fed from uploads of its log keeps its state in the live logs
+    # spool; the spool's sweep looks after it. Such a run is linked to its
+    # spool before it is committed. With live logs on, a process that does not
+    # see the spool (where it is not mounted) cannot tell such a run, so it
+    # leaves live runs to the processes that do.
+    root = config.spool_root()
+    if os.path.lexists(os.path.join(root, RUNS, str(run.id))):
+        return False
+    if config.enabled() and not os.path.isdir(root):
         return False
 
     # Try to fetch the context

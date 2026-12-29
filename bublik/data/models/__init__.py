@@ -56,6 +56,7 @@ from .meta import (
     MetaCategory,
     MetaPattern,
 )
+from .plan import RunPlan
 from .project import Project
 from .reference import Reference
 from .result import (
@@ -120,6 +121,7 @@ __all__ = [
     'RuleResult',
     'RuleResultOrigin',
     'RunConclusion',
+    'RunPlan',
     'RunStatus',
     'RunStatusByUnexpected',
     'TaskExecution',

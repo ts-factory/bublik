@@ -2,10 +2,14 @@
 # Copyright (C) 2016-2023 OKTET Labs Ltd. All rights reserved.
 
 from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
+import json
 
 from django.core.exceptions import MultipleObjectsReturned, ObjectDoesNotExist
 from django.db.models import Count
 
+from bublik.core import hash_system
 from bublik.core.config.services import ConfigServices
 from bublik.core.exceptions import ImportrunsError
 from bublik.core.importruns.utils import MeasureTime
@@ -16,6 +20,7 @@ from bublik.core.run.utils import prepare_date
 from bublik.core.shortcuts import serialize
 from bublik.data.models import (
     GlobalConfigs,
+    Meta,
     MetaResult,
     Reference,
     ResultType,
@@ -32,8 +37,38 @@ from bublik.data.serializers import (
 )
 
 
+# The objects an import has found or made, by what they were asked for with.
+_remembered = ContextVar('remembered_objects', default=None)
+
+
+@contextmanager
+def remembered_objects():
+    """
+    Within this context, the metas and expectations shared by many results are
+    looked up once: each lookup takes validating and hashing the data, several
+    queries' worth of time. To be used within a transaction. Yields the objects,
+    to be cleared if a part of the transaction is rolled back.
+    """
+    objects = {}
+    token = _remembered.set(objects)
+    try:
+        yield objects
+    finally:
+        _remembered.reset(token)
+
+
+def _remember(key, make):
+    objects = _remembered.get()
+    if objects is None:
+        return make()
+    if key not in objects:
+        objects[key] = make()
+    return objects[key]
+
+
 def add_test(test_name, result_type, parent_test):
-    test, _ = Test.objects.get_or_create(
+    test, _ = hash_system.get_or_create(
+        Test.objects,
         name=test_name,
         parent=parent_test,
         result_type=ResultType.conv(result_type),
@@ -42,7 +77,8 @@ def add_test(test_name, result_type, parent_test):
 
 
 def add_relation(iteration, parent_iteration, depth):
-    relation, _ = TestIterationRelation.objects.get_or_create(
+    relation, _ = hash_system.get_or_create(
+        TestIterationRelation.objects,
         test_iteration=iteration,
         parent_iteration=parent_iteration,
         depth=depth,
@@ -50,11 +86,24 @@ def add_relation(iteration, parent_iteration, depth):
     return relation
 
 
+def has_relations(iteration, parent_iteration, parent_depth):
+    """Whether an iteration is already related to all its parents."""
+    relations = dict(
+        TestIterationRelation.objects.filter(
+            test_iteration=iteration,
+            depth__range=(1, parent_depth),
+        ).values_list('depth', 'parent_iteration'),
+    )
+    return len(relations) == parent_depth and relations[1] == parent_iteration.id
+
+
 def add_iteration(test, iteration_params, iteration_hash, parent_iteration, parent_depth):
     logger = get_task_or_server_logger()
 
     def process_test():
-        iteration, created = TestIteration.objects.get_or_create(test=test, hash=iteration_hash)
+        iteration, created = hash_system.get_or_create_locked(
+            TestIteration.objects, test=test, hash=iteration_hash
+        )
         if created and iteration_params:
             for n, v in iteration_params.items():
                 arg_serializer = serialize(
@@ -63,11 +112,10 @@ def add_iteration(test, iteration_params, iteration_hash, parent_iteration, pare
                 )
                 arg, _ = arg_serializer.get_or_create()
                 iteration.test_arguments.add(arg)
-        return iteration
+        return iteration, created
 
     def process_session_pkg():
-        iteration, _ = TestIteration.objects.get_or_create(test=test, hash=None)
-        return iteration
+        return hash_system.get_or_create_locked(TestIteration.objects, test=test, hash=None)
 
     handlers = {
         ResultType.TEST: process_test,
@@ -79,7 +127,13 @@ def add_iteration(test, iteration_params, iteration_hash, parent_iteration, pare
     if not handler:
         logger.error(f'unknown entity type: {test.result_type}, ignoring it')
 
-    iteration = handler()
+    iteration, created = handler()
+    if (
+        not created
+        and parent_depth
+        and has_relations(iteration, parent_iteration, parent_depth)
+    ):
+        return iteration
 
     if parent_depth == 0:
         add_relation(iteration, parent_iteration, parent_depth)
@@ -163,22 +217,43 @@ def add_iteration_result(
     return iteration_result
 
 
+def get_meta(m_data):
+    def make():
+        meta, created = serialize(MetaSerializer, m_data).get_or_create()
+        if created:
+            categorize_meta(meta)
+        return meta
+
+    return _remember(('meta', *sorted(m_data.items())), make)
+
+
 def add_meta_result(m_data, mr_data):
-    meta_serializer = serialize(MetaSerializer, m_data)
-    meta, created = meta_serializer.get_or_create()
-    if created:
-        categorize_meta(meta)
+    meta = get_meta(m_data)
     MetaResult.objects.get_or_create(meta=meta, **mr_data)
 
 
+def same_meta_ids(**meta_head):
+    """
+    The ids of the metas matching meta_head, for update_or_create to lock a
+    result's meta results by: filtering them through bublik_meta in that
+    query would lock the shared Meta rows too, so every import updating the
+    same meta of its own run would wait for the others to commit.
+    """
+    return list(Meta.objects.filter(**meta_head).values_list('id', flat=True))
+
+
 def update_or_create_meta_result(m_data, mr_data):
-    meta_head = {f'meta__{k}': m_data[k] for k in {'name', 'type'} & m_data.keys()}
+    meta_head = {k: m_data[k] for k in {'name', 'type'} & m_data.keys()}
 
     meta_serializer = serialize(MetaSerializer, m_data)
     meta, created = meta_serializer.get_or_create()
     if created:
         categorize_meta(meta)
-    MetaResult.objects.update_or_create(**mr_data, **meta_head, defaults={'meta': meta})
+    MetaResult.objects.update_or_create(
+        **mr_data,
+        meta_id__in=same_meta_ids(**meta_head),
+        defaults={'meta': meta},
+    )
 
 
 def clear_meta_result(m_data, mr_data):
@@ -189,7 +264,8 @@ def clear_meta_result(m_data, mr_data):
 
 @MeasureTime('adding run log')
 def add_run_log(run, source_suffix, logs_base):
-    reference, _ = Reference.objects.get_or_create(
+    reference, _ = hash_system.get_or_create(
+        Reference.objects,
         uri=logs_base['uri'][-1],
         name=logs_base['name'],
     )
@@ -383,12 +459,11 @@ def get_expectation(
         for index, note in enumerate(notes):
             expect_metas.append({'meta': {'type': 'note', 'value': note}, 'serial': index})
 
-    expectation_serializer = serialize(
-        ExpectationSerializer,
-        {'expectmeta_set': expect_metas},
-    )
-    expectation, _ = expectation_serializer.get_or_create()
-    return expectation
+    def make():
+        data = {'expectmeta_set': expect_metas}
+        return serialize(ExpectationSerializer, data).get_or_create()[0]
+
+    return _remember(('expectation', json.dumps(expect_metas, sort_keys=True)), make)
 
 
 def add_expected_result(

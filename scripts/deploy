@@ -112,6 +112,16 @@ export S3_BUCKET="bublik-ai-chat-files"
 export S3_REGION="us-east-1"
 export S3_PRESIGN_EXPIRY="300"
 
+# Live logs: raw logs of test runs in flight, published by TE's te_live_publish
+export LIVE_LOGS_ENABLED="false"
+export LIVE_LOGS_DIR="${BUBLIK_HOME}/live-logs"
+# Largest upload, in bytes: Bublik's limit and nginx's client_max_body_size
+export LIVE_LOGS_CHUNK_MAX="67108864"
+export LIVE_LOGS_UPLOAD_CONNECTIONS="4"
+# Celery queue of their imports, and how many run at once
+export LIVE_LOGS_IMPORT_QUEUE="live"
+export LIVE_LOGS_IMPORT_WORKERS="2"
+
 ### Steps ###
 
 declare -a STEPS
@@ -145,6 +155,7 @@ define_step flower_service           "Create flower service"
 define_step mcp_service              "Create MCP service"
 define_step ai_chat_files_dir        "Create AI chat file storage directory"
 define_step seaweedfs_service        "Create SeaweedFS service"
+define_step live_logs_dir            "Create live logs directory"
 define_step setup_gunicorn           "Setup gunicorn"
 define_step nginx_conf               "Create nginx configs (requires root)"
 define_step bootstrap_db             "Bootstrap bublik database"
@@ -620,6 +631,19 @@ function seaweedfs_service_handler() {
   }
 }
 
+function live_logs_dir_handler() {
+  if [[ ! "${LIVE_LOGS_ENABLED,,}" =~ ^(1|true|yes)$ ]] ; then
+    echo "LIVE_LOGS_ENABLED is not set, the live logs directory is not needed"
+    CURRENT_STEP_SKIPPED=true
+    return
+  fi
+  step "Create live logs directory" && {
+    create_bublik_dir "${LIVE_LOGS_DIR}"
+    # Runs' raw logs are only for Bublik to serve, with its access rules.
+    chmod 700 "${LIVE_LOGS_DIR}"
+  }
+}
+
 function nginx_conf_handler() {
   step "Create Nginx configs (requires root)" &&
   if [ -n "${BUBLIK_WEB_STATIC}" ] && [ -n "${BUBLIK_WEB_STATIC_ROOT}" ] ; then
@@ -820,6 +844,8 @@ source "$(dirname $0)/exports"
 # a --steps run works before general.conf has been re-rendered.
 export MCP_SERVICE_PATH="${MCP_SERVICE_PATH:-${USER_SERVICES_PATH}/bublik-mcp.service}"
 export SEAWEEDFS_SERVICE_PATH="${SEAWEEDFS_SERVICE_PATH:-${USER_SERVICES_PATH}/bublik-seaweedfs.service}"
+export LIVE_LOGS_CHUNK_MAX="${LIVE_LOGS_CHUNK_MAX:-67108864}"
+export LIVE_LOGS_UPLOAD_CONNECTIONS="${LIVE_LOGS_UPLOAD_CONNECTIONS:-4}"
 
 # Execute steps preserving original order
 for step_name in "${STEPS_NAMES[@]}" ; do
