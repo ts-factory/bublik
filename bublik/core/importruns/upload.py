@@ -3,8 +3,9 @@
 """
 Uploaded log tarballs.
 
-Test Environment's ``publish_logs`` packs a run as a flat tar holding
-``meta_data.json`` and ``raw_log_bundle.tpxz``. A TE log server unpacks such
+Test Environment's ``publish_logs`` packs a run as a tar holding
+``meta_data.json`` and ``raw_log_bundle.tpxz``, flat but for the tests'
+attachments under ``attachments/node_id<N>/``. A TE log server unpacks such
 tars with ``publish-logs-unpack.sh``; an upload goes through the same checks
 and gets the same storage layout, ``TS_NAME/YYYY/MM/DD/CFG[-USER]-HH:MM:SS``,
 under the project's upload base (:mod:`bublik.core.logs_storage`): a log
@@ -41,6 +42,13 @@ META_DATA_JSON = 'meta_data.json'
 META_VERSION = 1
 MANDATORY_FILES = (META_DATA_JSON, 'raw_log_bundle.tpxz')
 ALLOWED_FILES = (*MANDATORY_FILES, 'trc-brief.html', 'trc-stats.txt', DONE_MARKER)
+
+# A TE tarball's attachments, in the shapes publish-logs-unpack.sh admits:
+# attachments/node_id<N>/<file>, the two directories being entries as well.
+ATTACHMENTS_DIR = 'attachments'
+ATTACHMENT_NAME_RE = re.compile(r'^[-_.:0-9a-zA-Z]{1,128}$')
+ATTACHMENT_NODE_RE = re.compile(r'^node_id[0-9]+$')
+ATTACHMENT_DEPTH = 3
 
 BUBLIK_JSON = 'bublik.json'
 BUNDLE_MANDATORY_FILES = (META_DATA_JSON, BUBLIK_JSON)
@@ -131,10 +139,7 @@ def open_log_tar(fileobj: IO[bytes]) -> LogTar:
         raise _invalid(msg) from None
     members = _plain_members(members)
     bundle = any(member.name == BUBLIK_JSON for member in members)
-    if bundle:
-        members = _check_bundle_members(members)
-    else:
-        _check_te_members(members)
+    members = _check_bundle_members(members) if bundle else _check_te_members(members)
 
     meta_data = next(member for member in members if member.name == META_DATA_JSON)
     metas = _read_metas(tar, meta_data)
@@ -167,20 +172,48 @@ def _plain_members(members: list[tarfile.TarInfo]) -> list[tarfile.TarInfo]:
     return plain
 
 
-def _check_te_members(members: list[tarfile.TarInfo]) -> None:
-    names = [member.name for member in members]
+def _is_attachment(member: tarfile.TarInfo) -> bool:
+    """Whether a TE tarball's member under ``attachments`` has an allowed shape."""
+    parts = member.name.split('/')
+    if len(parts) > ATTACHMENT_DEPTH:
+        return False
+    if any(part in ('.', '..') or not ATTACHMENT_NAME_RE.fullmatch(part) for part in parts):
+        return False
+    if len(parts) > 1 and not ATTACHMENT_NODE_RE.fullmatch(parts[1]):
+        return False
+    if member.isdir():
+        return len(parts) < ATTACHMENT_DEPTH
+    return member.isreg() and len(parts) == ATTACHMENT_DEPTH
+
+
+def _check_te_members(members: list[tarfile.TarInfo]) -> list[tarfile.TarInfo]:
+    """Check a TE tarball's members; return its files (directory entries dropped)."""
+    files = []
     for member in members:
+        if member.name.split('/')[0] == ATTACHMENTS_DIR:
+            if not _is_attachment(member):
+                msg = (
+                    f'{member.name}: attachments must be regular files named '
+                    f'{ATTACHMENTS_DIR}/node_id<N>/<file>'
+                )
+                raise _invalid(msg)
+            if member.isreg():
+                files.append(member)
+            continue
         if not member.isreg():
             msg = f'{member.name}: only regular files are allowed'
             raise _invalid(msg)
         if '/' in member.name or member.name in ('', '.', '..'):
             msg = f'{member.name}: files must be at the top level of the archive'
             raise _invalid(msg)
+        files.append(member)
+
+    names = [member.name for member in files]
     duplicates = _duplicates(names)
     if duplicates:
         msg = f'duplicate files: {", ".join(duplicates)}'
         raise _invalid(msg)
-    not_allowed = [name for name in names if name not in ALLOWED_FILES]
+    not_allowed = [name for name in names if '/' not in name and name not in ALLOWED_FILES]
     if not_allowed:
         msg = (
             f'files not allowed: {", ".join(not_allowed)} (allowed: {", ".join(ALLOWED_FILES)})'
@@ -190,6 +223,7 @@ def _check_te_members(members: list[tarfile.TarInfo]) -> None:
     if missing:
         msg = f'missing mandatory files: {", ".join(missing)}'
         raise _invalid(msg)
+    return files
 
 
 def _check_bundle_members(members: list[tarfile.TarInfo]) -> list[tarfile.TarInfo]:

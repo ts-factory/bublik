@@ -135,6 +135,39 @@ class OpenLogTarTest(SimpleTestCase):
         files = {'meta_data.json': meta_data(), 'raw_log_bundle.tpxz': b'b', 'notes.md': b'x'}
         self.assert_invalid(make_tar(files), 'not allowed: notes.md')
 
+    def test_attachments_are_allowed(self):
+        files = {
+            'meta_data.json': meta_data(),
+            'raw_log_bundle.tpxz': b'b',
+            'attachments/node_id5/shot.png': b'png',
+            'attachments/node_id12/dump.pcap.gz': b'pcap',
+        }
+        dirs = [directory('attachments'), directory('attachments/node_id5')]
+        log_tar = open_log_tar(make_tar(files, extra=dirs))
+        # Directory entries are dropped: only files are stored.
+        self.assertEqual(sorted(m.name for m in log_tar.members), sorted(files))
+        self.assertEqual(sorted(name for name, _, _ in log_tar.files()), sorted(files))
+
+    def test_attachments_of_another_shape_are_rejected(self):
+        link = tarfile.TarInfo('attachments/node_id5/link')
+        link.type = tarfile.SYMTYPE
+        link.linkname = '/etc/passwd'
+        cases = {
+            'a file beside the nodes': {'attachments/readme.txt': b'x'},
+            'not a node': {'attachments/other/x.txt': b'x'},
+            'deeper than a node': {'attachments/node_id5/a/b.txt': b'x'},
+            'a name with a space': {'attachments/node_id5/a b.txt': b'x'},
+            'a path going up': {'attachments/node_id5/../x.txt': b'x'},
+        }
+        for case, extra_files in cases.items():
+            with self.subTest(case=case):
+                files = {'meta_data.json': meta_data(), 'raw_log_bundle.tpxz': b'b'}
+                self.assert_invalid(make_tar({**files, **extra_files}), 'attachments must be')
+        files = {'meta_data.json': meta_data(), 'raw_log_bundle.tpxz': b'b'}
+        self.assert_invalid(make_tar(files, extra=[link]), 'attachments must be')
+        deep = [directory('attachments/node_id5/sub')]
+        self.assert_invalid(make_tar(files, extra=deep), 'attachments must be')
+
     def test_names_written_by_tar_c_dot_are_plain_names(self):
         # tar -cf logs.tar -C <dir> . names everything ./name, the directory too.
         files = {'./meta_data.json': meta_data(), './raw_log_bundle.tpxz': b'bundle'}
