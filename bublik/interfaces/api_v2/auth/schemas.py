@@ -1,7 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2026 OKTET Labs Ltd. All rights reserved.
 
-from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_view
+from drf_spectacular.utils import (
+    OpenApiParameter,
+    OpenApiResponse,
+    extend_schema,
+    extend_schema_view,
+)
 
 from bublik.data.serializers import (
     LoginSerializer,
@@ -16,11 +21,20 @@ from bublik.interfaces.api_v2.auth.serializers import (
     AdminUpdateUserRequestSerializer,
     AuthMessageResponseSerializer,
     LoginResponseSerializer,
+    UserPreferencesPatchRequestSerializer,
+    UserPreferencesSerializer,
 )
 from bublik.interfaces.api_v2.errors.serializers import ErrorResponseSerializer
 
 
 AUTH_TAG = 'Authentication'
+
+PREFERENCES_PROJECT_PARAMETER = OpenApiParameter(
+    name='project',
+    type=int,
+    description='The project whose overrides to work with. Without it, the '
+    'preferences applied everywhere.',
+)
 
 
 registration_viewset_schema = extend_schema_view(
@@ -250,6 +264,64 @@ profile_viewset_schema = extend_schema_view(
         },
         tags=[AUTH_TAG],
     ),
+    preferences=[
+        extend_schema(
+            methods=['get'],
+            summary='Get preferences of current user',
+            description="""
+            Return the preferences the current user has saved in one scope:
+            those applied everywhere or, with `project`, the ones overriding
+            them for that project. Scopes are not merged, and only the values
+            the user has set are returned.
+            """,
+            parameters=[PREFERENCES_PROJECT_PARAMETER],
+            responses={
+                200: OpenApiResponse(
+                    response=UserPreferencesSerializer,
+                    description='Preferences were successfully retrieved',
+                ),
+                403: OpenApiResponse(
+                    response=ErrorResponseSerializer,
+                    description='User is not authenticated',
+                ),
+                404: OpenApiResponse(
+                    response=ErrorResponseSerializer,
+                    description='Project was not found',
+                ),
+            },
+            tags=[AUTH_TAG],
+        ),
+        extend_schema(
+            methods=['patch'],
+            summary='Update preferences of current user',
+            description="""
+            Change the preferences of one scope by a JSON Merge Patch, keeping
+            the values it does not name. A null removes a value, so that the
+            default or the wider scope applies again.
+            """,
+            parameters=[PREFERENCES_PROJECT_PARAMETER],
+            request=UserPreferencesPatchRequestSerializer,
+            responses={
+                200: OpenApiResponse(
+                    response=UserPreferencesSerializer,
+                    description='Preferences were successfully updated',
+                ),
+                400: OpenApiResponse(
+                    response=ErrorResponseSerializer,
+                    description='Invalid or too large preferences were provided',
+                ),
+                403: OpenApiResponse(
+                    response=ErrorResponseSerializer,
+                    description='User is not authenticated',
+                ),
+                404: OpenApiResponse(
+                    response=ErrorResponseSerializer,
+                    description='Project was not found',
+                ),
+            },
+            tags=[AUTH_TAG],
+        ),
+    ],
 )
 
 
