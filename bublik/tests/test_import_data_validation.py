@@ -81,6 +81,16 @@ class DescribeSchemaErrorTest(SimpleTestCase):
         ]
         assert not any(line.startswith('Element') for line in details)
 
+    def test_iteration_with_invalid_name_is_located(self):
+        run_log = make_run_log([make_entry(1.5)])
+        run_log['iters'][0]['name'] = 123
+        details = self.get_details(run_log)
+        assert details[:3] == [
+            "Error: 123 is not of type 'string', 'null'",
+            'Iteration: 123 (TIN -1)',
+            'Element: name',
+        ]
+
     def test_data_is_shortened(self):
         run_log = make_run_log([make_entry(1.5) for _ in range(200)])
         del run_log['iters'][0]['params']
